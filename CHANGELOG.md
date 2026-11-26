@@ -33,6 +33,8 @@ All notable changes to Mirador, written for the people who run it. The format fo
   rest of the notes, which are what the people downloading a release read.
 - **Olvidar / Forget** on a sleeping agent now leaves every open window, not only the one that pressed it:
   the inbox stream carries the number of sleeping agents, and a window re-reads the list when it changes.
+- **Sign out the other windows** now also drops one-time launch links that were handed out but not
+  yet used, so a link still in flight cannot open a new session after the sign-out.
 
 - On Linux x64 and arm64 with glibc 2.28 or newer, the one-line install (`curl … bootstrap.sh | sh`) installs the
   prebuilt release of 0.2.0 instead of building Mirador from source: it needs no git, Node, pnpm or compiler, and
