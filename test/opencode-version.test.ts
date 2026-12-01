@@ -180,3 +180,45 @@ test('mirador doctor reads the opencode on its own PATH and never runs ~/.bashrc
   assert.equal(agentLine(report.lines), `  warn     agent opencode: opencode on PATH; ${oldOpencodeText({ version: '1.19.6', file: join(server, 'opencode') })}; Mirador starts it without attention or resume`);
   await assert.rejects(readFile(join(env.HOME, 'bashrc-ran')), { code: 'ENOENT' }, '~/.bashrc was not run');
 });
+
+// R3-004: the server reads the version once (opencodeReader) and every opencode open, wake and restore waits for that
+// one read. A failure in the work after the read (the notices, the bridge decision) must not leave it rejected for
+// good: the read settles, one log line names the failure, the bridge stays as for a version not read, and the next
+// opencode open goes on without a new read and without restarting Mirador.
+test('a failure after the version is read does not stick: one log line, the bridge kept, and the next open goes on', async () => {
+  const logs: string[] = [];
+  const bridgedFor: string[] = [];
+  let reads = 0;
+  let failures = 0;
+  const reader = versions.opencodeReader({
+    read: async () => {
+      reads++;
+      return { state: 'old', version: '1.19.6', file: '/opt/opencode/bin/opencode' };
+    },
+    afterRead: [async (version) => void bridgedFor.push(version.state)],
+    notices: () => {
+      failures++;
+      throw new Error('notices exploded');
+    },
+    log: (line) => logs.push(line),
+  });
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // The server's subscriber does exactly this for every opencode terminal created.
+    void reader.read().then(() => reader.known()?.notices.started());
+    await assert.doesNotReject(reader.read(), 'the first opencode open does not fail with the error');
+    assert.deepEqual(logs, ["mirador: applying opencode's version failed (notices exploded); opencode agents start with Mirador's bridge as before"]);
+    assert.equal(reader.known()?.bridgeless.size, 0, 'the bridge stays');
+    assert.equal(reader.known()?.version.state, 'unreadable');
+    assert.deepEqual(bridgedFor, ['unreadable'], 'the bridge work ran once, for a version kept as not read');
+    await assert.doesNotReject(reader.read(), 'the next opencode open goes on');
+    assert.equal(reads, 1, 'no second `opencode --version`');
+    assert.equal(failures, 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, [], 'no unhandled rejection');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});

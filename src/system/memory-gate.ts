@@ -26,6 +26,11 @@ import { readMachineMemory } from './resources.ts';
  * left to start (Pausar, POST /api/terminals/launches/:id/cancel). A run's caller says how many agents it may start (`total`), takes out the
  * ones that need none (skip) or did not start once granted (fail), and ends it (end): its folders left
  * then count as `lowMemory` when the gate gave up on memory, else as `cancelled`.
+ *
+ * A run taken before its agents may start (`waiting: 'version'`: a wake of opencode records before opencode's version
+ * is read, #124) is listed from the start with that wait, and Pausar cancels it; until its caller says it may go on
+ * (ready()) it starts nothing, so it is not `active`: an agent opened by hand meanwhile is not refused and no Claude
+ * call waits for it.
  */
 
 /** Agents started together before a settle. */
@@ -81,6 +86,10 @@ export interface LaunchRun {
   skip(): void;
   /** The agent next() just granted did not start: it counts as failed instead of opened. */
   fail(): void;
+  /** A run taken `waiting`: what it waited for is done, so it counts as active from now on. */
+  ready(): void;
+  /** Whether Pausar (cancel), its signal or close() cancelled it: it starts nothing more. */
+  cancelled(): boolean;
   /**
    * The run is over: what it has left counts as lowMemory or cancelled. Call it once, always.
    * `left`: the folders it did not open, for the loading bar; status() lists them as notOpened.
@@ -88,9 +97,12 @@ export interface LaunchRun {
   end(left?: LaunchFolder[]): void;
 }
 
-/** What a run waits for now: its turn behind another run, a batch to settle (until when), or memory. */
+/**
+ * What a run waits for now: its turn behind another run, a batch to settle (until when), memory, or, before it may
+ * start at all, opencode's version (`version`: a run taken `waiting`, not active).
+ */
 export interface LaunchWait {
-  reason: 'turn' | 'settle' | 'memory';
+  reason: 'turn' | 'settle' | 'memory' | 'version';
   /** The next batch time, while settling. */
   until: string | null;
   memAvailable: number | null;
@@ -177,14 +189,17 @@ export class LaunchGate {
     this.closed.abort();
   }
 
-  /** Every run in progress, and the ones ended in the last RUN_KEEP_MS; `active` while any runs. */
+  /**
+   * Every run in progress, and the ones ended in the last RUN_KEEP_MS; `active` while any runs, but for one still
+   * waiting for opencode's version (`waiting`), which starts nothing yet.
+   */
   status(): { active: boolean; runs: LaunchRunStatus[] } {
     const runs = [...this.runs.values()].map(({ status }) => ({
       ...status,
       wait: status.wait && { ...status.wait },
       ...(status.notOpened ? { notOpened: status.notOpened.map((folder) => ({ ...folder })) } : {}),
     }));
-    return { active: runs.some((run) => run.state === 'running'), runs };
+    return { active: runs.some((run) => run.state === 'running' && run.wait?.reason !== 'version'), runs };
   }
 
   /** Stops what run `id` has left to start (Pausar); false when no such run is in progress. */
@@ -197,9 +212,10 @@ export class LaunchGate {
 
   /**
    * One batch or restore that may start up to `total` agents. `onWait` hears each wait as it
-   * begins: 'settle' or 'memory'. `signal`, cancel(id) and close() all cancel it.
+   * begins: 'settle' or 'memory'. `signal`, cancel(id) and close() all cancel it. `waiting: 'version'`: its agents
+   * may not start before opencode's version is read; it is not active until ready().
    */
-  run(options: { id?: string; kind?: LaunchRunStatus['kind']; workspaceId?: string; total?: number; sleeping?: number; signal?: AbortSignal; onWait?: (reason: 'settle' | 'memory') => void } = {}): LaunchRun {
+  run(options: { id?: string; kind?: LaunchRunStatus['kind']; workspaceId?: string; total?: number; sleeping?: number; waiting?: 'version'; signal?: AbortSignal; onWait?: (reason: 'settle' | 'memory') => void } = {}): LaunchRun {
     const cancel = new AbortController();
     const signal = AbortSignal.any([this.closed.signal, cancel.signal, ...(options.signal ? [options.signal] : [])]);
     const status: LaunchRunStatus = {
@@ -216,7 +232,7 @@ export class LaunchGate {
       cancelled: 0,
       startedAt: new Date(this.now()).toISOString(),
       endedAt: null,
-      wait: null,
+      wait: options.waiting ? { reason: options.waiting, ...NO_WAIT } : null,
       ...(options.sleeping ? { sleeping: options.sleeping } : {}),
     };
     this.prune();
@@ -281,6 +297,10 @@ export class LaunchGate {
         status.skipped++;
         count();
       },
+      ready: () => {
+        if (status.wait?.reason === 'version') status.wait = null;
+      },
+      cancelled: () => signal.aborted,
       fail: () => {
         status.opened = Math.max(0, status.opened - 1);
         status.failed++;

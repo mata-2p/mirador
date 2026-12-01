@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { configPath, idleSleepMs, loadConfig, runtimeDir, saveSettings } from './config.ts';
 import { agentLaunch } from './agents/catalog.ts';
-import { OpencodeNotices, readOpencodeVersion, withoutBridge, type OpencodeVersion } from './agents/opencode-version.ts';
+import { OpencodeNotices, opencodeReader, readOpencodeVersion, type OpencodeVersion } from './agents/opencode-version.ts';
 import { resumeArgs, terminalAgent } from './attention/agent-args.ts';
 import { AttentionStore } from './attention/store.ts';
 import { nightAttention, nightService, whenNightService } from './night/service.ts';
@@ -252,33 +252,32 @@ async function main(): Promise<void> {
   // own PATH; no ~/.bashrc runs for it) is read the first time an opencode terminal is about to start (an open, a batch
   // of the configured opencode, the restore of opencode records, a wake of one), once per server life, one read shared
   // by every caller meanwhile. Only those wait for it and for the bridge it decides (`opencodeReady`); every other
-  // terminal starts at once, and GET /api/agents answers with what is known (`opencodeKnown`). Stopping the server
-  // ends a read still running (`stopReadingOpencode`, at shutdown), and such a read says nothing in the log.
+  // terminal starts at once, and GET /api/agents answers with what is known (`opencode.known()`). Stopping the server
+  // ends a read still running (`stopReadingOpencode`, at shutdown), and such a read says nothing in the log. A failure
+  // after the read never sticks (opencodeReader): the bridge stays, one log line names it, the next open goes on.
+  // A wake of opencode records lists its launch run at once, waiting for the version and not active (Pausar cancels it).
   const stopReadingOpencode = new AbortController();
   // What route modules need done once the version is read, before an opencode terminal starts (its bridge).
   const afterOpencodeRead: Array<(version: OpencodeVersion) => Promise<void>> = [];
-  // Set once the version is read and that work is done.
-  let opencodeKnown: { version: OpencodeVersion; notices: OpencodeNotices; bridgeless: ReadonlySet<string> } | null = null;
-  let readingOpencode: Promise<void> | null = null;
-  const readOpencode = (): Promise<void> =>
-    (readingOpencode ??= readOpencodeVersion(process.env, { agentCommand: config.agentCommand, signal: stopReadingOpencode.signal })
-      .catch((error: unknown): OpencodeVersion => ({ state: 'unreadable', reason: String(error), file: 'opencode' }))
-      .then(async (version) => {
-        const notices = new OpencodeNotices(version, stopReadingOpencode.signal.aborted ? () => undefined : undefined);
-        await Promise.allSettled(afterOpencodeRead.map((work) => work(version)));
-        opencodeKnown = { version, notices, bridgeless: withoutBridge(version) };
-      }));
+  // `known()` is set once the version is read and that work is done.
+  const opencode = opencodeReader({
+    read: () => readOpencodeVersion(process.env, { agentCommand: config.agentCommand, signal: stopReadingOpencode.signal }),
+    afterRead: afterOpencodeRead,
+    notices: (version) => new OpencodeNotices(version, stopReadingOpencode.signal.aborted ? () => undefined : undefined),
+    log: (line) => console.error(line),
+  });
+  const readOpencode = () => opencode.read();
   // What an agent terminal of catalog id `agent` (absent: the configured agentCommand) waits for before it starts: the
   // read, begun now if need be, when it runs opencode and the version is not known yet; else null (it starts at once).
   const opencodeReady = (agent?: string | null): Promise<void> | null =>
-    !opencodeKnown && terminalAgent(agent, config.agentCommand)?.id === 'opencode' ? readOpencode() : null;
+    !opencode.known() && terminalAgent(agent, config.agentCommand)?.id === 'opencode' ? readOpencode() : null;
   // The requests' wait ends one turn of the event loop after the restore's or a wake's: by then their launch run for
-  // opencode records is in the launch gate, so an open asking it again after the wait (src/http/routes/terminals.ts) sees it.
+  // opencode records is active in the launch gate, so an open asking it again after the wait (src/http/routes/terminals.ts) sees it.
   const requestOpencodeReady = (agent?: string | null): Promise<void> | null =>
     opencodeReady(agent)?.then(() => new Promise<void>((resolve) => setImmediate(resolve))) ?? null;
   terminals.subscribe((event) => {
     if (event.type === 'created' && event.info.kind === 'agent' && terminalAgent(event.info.agent, config.agentCommand)?.id === 'opencode') {
-      void readOpencode().then(() => opencodeKnown?.notices.started());
+      void readOpencode().then(() => opencode.known()?.notices.started());
     }
   });
   const openAgents = await OpenAgents.load(openAgentsPath(), { owner: configPath(), agentCommand: config.agentCommand });
@@ -353,7 +352,7 @@ async function main(): Promise<void> {
     today: () => formatDay(new Date(), ctx.config.timeZone),
     parseDate: (value) => parseDay(value, ctx.config.timeZone),
     onShutdown: (fn) => shutdownHooks.push(fn),
-    opencodeVersion: () => opencodeKnown?.version,
+    opencodeVersion: () => opencode.known()?.version,
     whenOpencodeRead: (work) => void afterOpencodeRead.push(work),
     opencodeReady: requestOpencodeReady,
     stopping: () => stopping,
@@ -584,8 +583,9 @@ async function main(): Promise<void> {
         // An opencode older than 2.0.0 resumes nothing: it starts a fresh session, and the log says why once.
         sessionArgs: (file, agent) => {
           const command = (agent && agentLaunch(agent, config.agentCommand)?.agentCommand) || config.agentCommand;
-          const args = resumeArgs(command, file, opencodeKnown?.bridgeless);
-          if (!args.length && resumeArgs(command, file).length) opencodeKnown?.notices.notResumed();
+          const known = opencode.known();
+          const args = resumeArgs(command, file, known?.bridgeless);
+          if (!args.length && resumeArgs(command, file).length) known?.notices.notResumed();
           return args;
         },
         agentLaunch: (agent) => agentLaunch(agent, config.agentCommand),

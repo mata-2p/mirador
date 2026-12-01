@@ -59,8 +59,10 @@ All notable changes to Mirador, written for the people who run it. The format fo
   agents and the agent list (`GET /api/agents`, which offers opencode with its bridge until the version is known)
   answer at once, and a wake or restore waiting for it refuses no agent opened by hand. An opencode opened by hand
   during that wait is refused, as before, if the restore or a wake is opening agents by then, and one waiting when
-  Mirador stops opens nothing. Restart Mirador after
-  updating opencode.
+  Mirador stops opens nothing. A wake waiting for the version shows in the loading bar (**waiting for opencode's
+  version…**) and **Pause** cancels it: nothing opens and the agents sleep on. A failure after the version is read
+  never blocks later opencode agents: they start with the bridge, and one log line names the failure. Restart
+  Mirador after updating opencode.
 
 ## [0.2.0] - 2026-11-26
 

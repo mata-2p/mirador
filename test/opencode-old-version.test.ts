@@ -513,13 +513,72 @@ test('while a wake of an opencode record waits for a slow `opencode --version`, 
     const shell = await m.api('POST', '/api/terminals', { ws: 'dev', rel: 'beta', kind: 'shell', cols: 90, rows: 33 });
     assert.equal(shell.status, 201, await shell.clone().text());
     assert.ok(Date.now() - began < 2000, `opened in ${Date.now() - began} ms`);
-    assert.equal(((await (await m.api('GET', '/api/terminals/launches')).json()) as { active: boolean }).active, false, 'no launch run while the wake waits');
+    assert.equal(((await (await m.api('GET', '/api/terminals/launches')).json()) as { active: boolean }).active, false, 'the wake\'s run waiting for the version is not active');
     await assert.rejects(access(join(m.scratch, 'home', 'release')), { code: 'ENOENT' }, 'the version is still pending');
     await release(m);
     const refused = await opencode;
     assert.deepEqual([refused.status, await refused.json()], [409, { error: 'Mirador is opening agents; open this one once they are open, or after Pausar', code: 'launches_running' }]);
     const delta = await waitFor(async () => ((await (await m.api('GET', '/api/terminals')).json()) as Info[]).find((info) => info.rel === 'delta'), 15_000);
     assert.deepEqual((await started(m, delta.id)).argv, ['opencode', '--standalone', '--session', S2]);
+  } finally {
+    await m.stop();
+  }
+});
+
+// A wake waiting for opencode's version (#124, Pausar): its launch run is in GET /api/terminals/launches from the start,
+// waiting for the version (`wait.reason: 'version'`) and not `active` (nothing opened by hand is refused meanwhile);
+// Pausar (POST /api/terminals/launches/:id/cancel) cancels it, so once the version is read nothing opens and the
+// records sleep on.
+type Run = { id: string; kind: string; state: string; total: number; queued: number; opened: number; cancelled: number; wait: { reason: string } | null; notOpened?: Array<{ workspaceId: string; rel: string }> };
+const launches = async (m: Mirador) => (await (await m.api('GET', '/api/terminals/launches')).json()) as { active: boolean; runs: Run[] };
+async function sleepingOpencode(name: string): Promise<Mirador> {
+  const scratch = await place(name, SLOW);
+  await mkdir(join(scratch, 'state', 'mirador'), { recursive: true });
+  await writeFile(join(scratch, 'state', 'mirador', 'open-agents.json'), JSON.stringify({
+    owner: join(scratch, 'cfg', 'mirador', 'config.json'),
+    agents: [{ id: 'r-finished', workspaceId: 'dev', rel: 'delta', cwd: join(scratch, 'root', 'delta'), cols: 90, rows: 33, sessionFile: null, createdAt: '2026-11-20T00:00:00.000Z', agent: 'opencode', session: S2, lastState: 'finished' }],
+  }), { mode: 0o600 });
+  const m = await start(scratch);
+  await waitFor(async () => (((await (await m.api('GET', '/api/terminals/sleeping')).json()) as { agents: Array<{ id: string }> }).agents.some((a) => a.id === 'r-finished') ? true : undefined));
+  return m;
+}
+
+test('while a wake of an opencode record waits for a slow `opencode --version`, GET /api/terminals/launches lists its run as waiting for the version, not active', async () => {
+  const m = await sleepingOpencode('wake-waiting');
+  try {
+    const woken = (await (await m.api('POST', '/api/terminals/sleeping/r-finished/wake')).json()) as { runId: string; count: number };
+    await versionBegan(m);
+    const status = await launches(m);
+    assert.equal(status.active, false, 'a run waiting for the version is not active');
+    assert.deepEqual(status.runs.map(({ id, kind, state, total, queued, opened, wait }) => ({ id, kind, state, total, queued, opened, wait: wait?.reason })), [
+      { id: woken.runId, kind: 'wake', state: 'running', total: 1, queued: 1, opened: 0, wait: 'version' },
+    ]);
+    await release(m);
+    const delta = await waitFor(async () => ((await (await m.api('GET', '/api/terminals')).json()) as Info[]).find((info) => info.rel === 'delta'), 15_000);
+    assert.deepEqual((await started(m, delta.id)).argv, ['opencode', '--standalone', '--session', S2]);
+    const ended = await waitFor(async () => (await launches(m)).runs.find((run) => run.id === woken.runId && run.state === 'done'));
+    assert.deepEqual([ended.opened, ended.cancelled], [1, 0]);
+  } finally {
+    await m.stop();
+  }
+});
+
+test('Pausar on a wake waiting for a slow `opencode --version` cancels it: once the version answers, nothing opens and the record sleeps on', async () => {
+  const m = await sleepingOpencode('wake-pause');
+  try {
+    const woken = (await (await m.api('POST', '/api/terminals/sleeping/r-finished/wake')).json()) as { runId: string; count: number };
+    await versionBegan(m);
+    const cancel = await m.api('POST', `/api/terminals/launches/${encodeURIComponent(woken.runId)}/cancel`);
+    assert.deepEqual([cancel.status, await cancel.json()], [200, { id: woken.runId, cancelled: true }]);
+    await release(m);
+    const ended = await waitFor(async () => (await launches(m)).runs.find((run) => run.id === woken.runId && run.state === 'done'), 15_000, () => `; server output:\n${m.output()}`);
+    assert.deepEqual([ended.opened, ended.cancelled, ended.notOpened], [0, 1, [{ workspaceId: 'dev', rel: 'delta' }]]);
+    await settle(600);
+    assert.deepEqual(await (await m.api('GET', '/api/terminals')).json(), [], 'no terminal started');
+    const { readdir } = await import('node:fs/promises');
+    assert.deepEqual((await readdir(join(m.scratch, 'home'))).filter((name) => name.startsWith('args-')), [], 'no opencode started');
+    const sleeping = ((await (await m.api('GET', '/api/terminals/sleeping')).json()) as { agents: Array<{ id: string }> }).agents;
+    assert.deepEqual(sleeping.map((agent) => agent.id), ['r-finished'], 'the record sleeps on');
   } finally {
     await m.stop();
   }

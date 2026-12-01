@@ -208,3 +208,57 @@ export class OpencodeNotices {
     this.log(line);
   }
 }
+
+/** What the server knows of opencode once its version is read and the work for it is done. */
+export interface OpencodeKnown {
+  version: OpencodeVersion;
+  notices: OpencodeNotices;
+  /** The catalog ids that start without their bridge (withoutBridge). */
+  bridgeless: ReadonlySet<string>;
+}
+
+export interface OpencodeReadOptions {
+  /** Reads the version (readOpencodeVersion with the server's lookup); a rejection counts as unreadable. */
+  read(): Promise<OpencodeVersion>;
+  /** Work done for the version before an opencode terminal starts (its bridge); each settles on its own. */
+  afterRead: ReadonlyArray<(version: OpencodeVersion) => Promise<void>>;
+  /** The log lines for the version; OpencodeNotices by default. */
+  notices?(version: OpencodeVersion): OpencodeNotices;
+  log?(line: string): void;
+}
+
+/**
+ * The server's one opencode version read (#124): read() begins it the first time and every caller shares it;
+ * known() is null until the version is read and `afterRead` is done. read() never rejects (R3-004): a failure in the
+ * work after the read (the notices, the bridge decision, an `afterRead` work) never sticks. The version then counts as
+ * not read, so the bridge stays, with one log line naming the failure, and the next opencode terminal starts.
+ */
+export function opencodeReader(options: OpencodeReadOptions): { read(): Promise<void>; known(): OpencodeKnown | null } {
+  const notices = options.notices ?? ((version: OpencodeVersion) => new OpencodeNotices(version));
+  const log = options.log ?? ((line: string) => console.error(line));
+  let known: OpencodeKnown | null = null;
+  let reading: Promise<void> | null = null;
+  const settle = (version: OpencodeVersion): OpencodeKnown => {
+    try {
+      return { version, notices: notices(version), bridgeless: withoutBridge(version) };
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      log(`mirador: applying opencode's version failed (${why}); opencode agents start with Mirador's bridge as before`);
+      const kept: OpencodeVersion = { state: 'unreadable', reason: `applying it failed: ${why}`, file: 'file' in version ? version.file : 'opencode' };
+      // Quiet: the line above already said it.
+      return { version: kept, notices: new OpencodeNotices(kept, () => undefined), bridgeless: new Set() };
+    }
+  };
+  return {
+    known: () => known,
+    read: () =>
+      (reading ??= options.read()
+        .catch((error: unknown): OpencodeVersion => ({ state: 'unreadable', reason: String(error), file: 'opencode' }))
+        .then(async (version) => {
+          const next = settle(version);
+          // `async`: a work that throws at once settles like one that rejects.
+          await Promise.allSettled(options.afterRead.map(async (work) => work(next.version)));
+          known = next;
+        })),
+  };
+}

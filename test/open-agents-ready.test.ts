@@ -134,18 +134,19 @@ test('a restore asked for once the shutdown began does nothing: no previous agen
   assert.deepEqual(store.sleeping(), [], 'no record became a sleeping one');
 });
 
-test('a wake that waits takes its launch run only once ready, under the run id it answered; one that may start now takes it at once', async () => {
+test('a wake that waits takes its launch run at once, waiting for the version, and makes it ready only once that is done; one that may start now takes it at once, not waiting', async () => {
   const { file, owner, log } = await place([{ rel: 'oc', agent: 'opencode', lastState: 'finished' }, { rel: 'a', lastState: 'finished' }]);
   const registry = setup();
   const store = await OpenAgents.load(file, { owner, log });
   store.track(registry);
   const { ready, open } = opencodeGate();
   // A gate that records the runs taken; each grants every start.
-  const runs: Array<{ id?: string; kind?: string }> = [];
+  const runs: Array<{ id?: string; kind?: string; waiting?: string; ready: number }> = [];
   const gate = {
-    run: (options: { id?: string; kind?: string }) => {
-      runs.push(options);
-      return { id: options.id ?? `run-${runs.length}`, next: async () => 'go' as const, skip() {}, fail() {}, end() {} };
+    run: (options: { id?: string; kind?: string; waiting?: string }) => {
+      const run = { ...options, ready: 0 };
+      runs.push(run);
+      return { id: options.id ?? `run-${runs.length}`, next: async () => 'go' as const, skip() {}, fail() {}, end() {}, cancelled: () => false, ready: () => void run.ready++ };
     },
   } as unknown as NonNullable<RestoreOptions['gate']>;
   await store.restore({ registry, resolveFolder, sessionArgs: () => [], agentLaunch, ready, gate, sleep: async () => undefined });
@@ -154,13 +155,13 @@ test('a wake that waits takes its launch run only once ready, under the run id i
   assert.equal(gentle?.runId, 'run-1');
   await gentle?.done;
   const woken = store.wake({ id: 'old-0' });
-  assert.equal(typeof woken?.runId, 'string');
+  assert.equal(woken?.runId, 'run-2', 'its run is in the gate at once, under the id it answered');
   await tick();
-  assert.equal(runs.length, 1, 'no launch run while the opencode wake waits');
+  assert.deepEqual(runs.map((run) => [run.kind, run.waiting, run.ready]), [['wake', undefined, 0], ['wake', 'version', 0]], 'waiting for the version, not ready');
   assert.deepEqual(store.sleeping(), [], 'the record being woken is not listed');
   open();
   assert.deepEqual(await woken?.done, { restored: 1, dropped: 0 });
-  assert.deepEqual(runs.map((run) => [run.id, run.kind]), [[undefined, 'wake'], [woken?.runId, 'wake']]);
+  assert.equal(runs[1].ready, 1, 'ready once the version is known');
   assert.deepEqual(registry.list().map((t) => t.rel), ['a', 'oc']);
   await store.flush();
 });

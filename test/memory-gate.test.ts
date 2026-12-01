@@ -397,3 +397,20 @@ test('R4b: cancel between two launches: the next one is cancelled at once, and e
   assert.deepEqual(timeline, [], 'nothing waited');
   assert.equal(gate.status().active, false);
 });
+
+test('#124: a run taken waiting for opencode\'s version is listed with that wait but not active until ready(); cancel() works meanwhile', async () => {
+  const { gate } = fakeGate(() => 10 * GB);
+  const run = gate.run({ id: 'w', kind: 'wake', total: 1, waiting: 'version' });
+  assert.deepEqual([gate.status().active, gate.status().runs[0].state, gate.status().runs[0].wait?.reason], [false, 'running', 'version']);
+  run.ready();
+  assert.deepEqual([gate.status().active, gate.status().runs[0].wait], [true, null]);
+  assert.equal(await run.next(), 'go');
+  run.end();
+  const paused = gate.run({ id: 'p', kind: 'wake', total: 2, waiting: 'version' });
+  assert.equal(paused.cancelled(), false);
+  assert.equal(gate.cancel('p'), true, 'Pausar finds it');
+  assert.equal(paused.cancelled(), true);
+  paused.end([{ workspaceId: 'dev', rel: 'a' }]);
+  const ended = gate.status().runs.find((one) => one.id === 'p');
+  assert.deepEqual([ended?.state, ended?.cancelled, ended?.opened, ended?.wait], ['done', 2, 0, null]);
+});
