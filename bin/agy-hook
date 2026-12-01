@@ -10,10 +10,13 @@
 //   PreToolUse ask_question,        waiting   prompt=<the question, or the permission's reason>
 //              ask_permission
 //   Stop                            finished  finished=<turn id>
-// Waiting and finished never expire. agy sends no hook at all when the user interrupts a turn (Esc), so each
-// model call and finished tool re-sends working with the TTL: a cut turn reads `unknown` once no hook came for
-// WORKING_TTL_MS. A PostToolUse after a question or a permission (it was answered) is working again. Mirador
-// hooks PreToolUse for the waiting tools only (src/attention/agy-hooks.ts); for any other tool it would be working.
+// Waiting and finished never expire. agy sends no hook at all when the user interrupts a turn (Esc). Inside
+// Mirador agy itself reports OSC 7501 `state=idle` right after Esc, so a cut turn reads `finished` at once
+// (src/attention/store.ts). For when no OSC 7501 report decides (agy before 1.4.0, `AGY_CLI_OSC7501=off`, or
+// after its `state=clear`), each model call and finished tool re-sends working with the TTL: then a cut turn
+// reads `unknown` once no hook came for WORKING_TTL_MS. A PostToolUse after a question or a permission (it was
+// answered) is working again. Mirador hooks PreToolUse for the waiting tools only (src/attention/agy-hooks.ts);
+// for any other tool it would be working.
 // Each report carries session=<conversationId>, which Mirador records to resume with `--conversation <id>`.
 // agy wants a JSON answer on stdout: `{"decision":"allow"}` for PreToolUse (go on to the next hook or agy's
 // own policy), `{"decision":"stop"}` for Stop (its `decision` is required; anything but "continue" lets agy

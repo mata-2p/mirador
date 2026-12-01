@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AttentionStore, type AgentAttentionState, type AttentionItem } from '../src/attention/store.ts';
-import type { ProgramStatusReport } from '../src/attention/osc7501.ts';
+import { Osc7501Parser, type ProgramStatusReport } from '../src/attention/osc7501.ts';
 import type { TerminalInfo } from '../src/terminals/registry.ts';
 import { createInboxNotifier, episodeKey } from '../public/features/inbox-notify.js';
 
@@ -39,10 +39,10 @@ function setup(ids: string[] = ['t1']) {
   store.subscribe((items) => notifier.receive(items));
   const seqs = new Map<string, number>();
   /** A report from the attention bridge or an agent hook, as the herdr shim forwards it. */
-  const hook = (pane: string, tokens: Record<string, string>, clear: string[] = []) => {
+  const hook = (pane: string, tokens: Record<string, string>, clear: string[] = [], ttlMs: number | null = null) => {
     const seq = (seqs.get(pane) ?? 0) + 1;
     seqs.set(pane, seq);
-    return store.receive(JSON.stringify({ v: 1, cmd: 'report-metadata', pane, source: 'mirador:attention', seq, ttlMs: null, tokens, clear }));
+    return store.receive(JSON.stringify({ v: 1, cmd: 'report-metadata', pane, source: 'mirador:attention', seq, ttlMs, tokens, clear }));
   };
   const cards = () => store.items().map((item) => ({ terminalId: item.terminalId, kind: item.kind, label: item.label, blockedKind: item.blockedKind, since: item.since }));
   return { store, heard, notified, hook, cards, advance: (ms: number) => { clock += ms; }, iso: () => new Date(clock).toISOString() };
@@ -345,6 +345,78 @@ test('S9.6: a short turn: OSC blocked, approved, working, done at 3 s, and the h
   assert.deepEqual(s.notified, [`t1\u0000${since}`], 'only the earlier OSC card notified');
   assert.deepEqual(s.heard, [['t1', 'waiting'], ['t1', 'working'], ['t1', 'finished']]);
 });
+
+// #120, a turn cut short: inside Mirador, Claude Code and agy answer the OSC 7501 probe and print
+// `state=idle` right after Esc, while their hooks still hold the turn's `working` (with its 10-minute
+// TTL: neither sends a hook after Esc). The sequences below are the bytes both agents printed in a
+// live check; they go through the parser the terminal registry runs on each pty chunk.
+
+/** As WORKING_TTL_MS in bin/claude-hook and bin/agy-hook. */
+const WORKING_TTL_MS = 600_000;
+const AGENTS = [
+  { agent: 'claude-code', working: '\x1b]7501;state=working:app=claude-code\x07', idle: '\x1b]7501;state=idle:app=claude-code\x07', done: '\x1b]7501;state=done:app=claude-code\x07', detail: null },
+  { agent: 'antigravity', working: '\x1b]7501;state=working:app=antigravity\x07', idle: '\x1b]7501;state=idle:app=antigravity\x07', done: '\x1b]7501;state=done:app=antigravity:msg=T0s=\x07', detail: 'OK' },
+] as const;
+
+/** Feeds `bytes` as one pty chunk of terminal t1, as the terminal registry does, and hands each report to the store. */
+function print(s: ReturnType<typeof setup>, parser: Osc7501Parser, bytes: string) {
+  const { output, events } = parser.feed(bytes);
+  assert.equal(output, '', 'the sequence never reaches the screen');
+  assert.equal(events.length, 1);
+  for (const event of events) if (event.type === 'report') s.store.programStatus('t1', event.report);
+}
+
+/** The hook's working report (claude UserPromptSubmit/PreToolUse/PostToolUse, agy PreInvocation/PostInvocation/PostToolUse). */
+const working = (s: ReturnType<typeof setup>) => s.hook('t1', { session: 's1' }, ['blocked', 'prompt', 'finished'], WORKING_TTL_MS);
+/** The hook's Stop report (both agents): a finished turn, no TTL. */
+const stop = (s: ReturnType<typeof setup>, turn: string) => s.hook('t1', { session: 's1', finished: turn }, ['blocked', 'prompt']);
+
+for (const { agent, working: oscWorking, idle } of AGENTS) {
+  test(`#120 ${agent}: a turn cut with Esc (hook working, then OSC idle) reads finished at once, with no card, and stays finished past the hook TTL`, (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = setup();
+    const parser = new Osc7501Parser();
+    assert.equal(working(s), true);
+    print(s, parser, oscWorking);
+    assert.equal(s.store.agentState('t1'), 'working');
+    s.advance(14_000);
+    t.mock.timers.tick(14_000);
+    print(s, parser, idle); // Esc: no hook comes
+    assert.equal(s.store.agentState('t1'), 'finished');
+    assert.deepEqual(s.store.items(), []);
+    s.advance(WORKING_TTL_MS + 60_000);
+    t.mock.timers.tick(WORKING_TTL_MS + 60_000);
+    assert.equal(s.store.agentState('t1'), 'finished', 'the expired hook working does not turn it unknown');
+    assert.deepEqual(s.store.items(), []);
+    assert.deepEqual(s.heard, [['t1', 'working'], ['t1', 'finished']]);
+    assert.deepEqual(s.notified, []);
+  });
+}
+
+for (const { agent, working: oscWorking, done, detail } of AGENTS) {
+  test(`#120 ${agent}: a normal finish (hook Stop, then OSC done) is exactly one finished card; once seen it does not come back`, (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = setup();
+    const parser = new Osc7501Parser();
+    working(s);
+    print(s, parser, oscWorking);
+    s.advance(1400);
+    stop(s, 'turn-1');
+    s.advance(94); // the OSC done came 0.094 s after the hook Stop
+    const since = s.iso();
+    print(s, parser, done);
+    assert.equal(s.store.agentState('t1'), 'finished');
+    assert.deepEqual(plainItems(s.store), [{ kind: 'finished', label: 'Finished', detail, since }]);
+    assert.equal(s.store.dismiss('t1'), true);
+    assert.deepEqual(s.store.items(), []);
+    s.advance(WORKING_TTL_MS + 60_000);
+    t.mock.timers.tick(WORKING_TTL_MS + 60_000);
+    assert.deepEqual(s.store.items(), [], 'the seen card stays gone');
+    assert.equal(s.store.agentState('t1'), 'finished');
+    assert.deepEqual(s.heard, [['t1', 'working'], ['t1', 'finished']]);
+    assert.deepEqual(s.notified, [], 'a finished card never notifies');
+  });
+}
 
 function plainItems(store: AttentionStore) {
   return store.items().map((item) => ({ kind: item.kind, label: item.label, detail: item.detail, since: item.since }));
