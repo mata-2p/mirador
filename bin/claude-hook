@@ -8,8 +8,11 @@
 //   PostToolUse
 //   Notification                   waiting   prompt=<its message>; idle reminders and other notices change nothing
 //   Stop                           finished  finished=<turn id>
-// Waiting and finished never expire. Stop does not run when the user interrupts a turn, so each tool event
-// re-sends working with the TTL: a cut turn reads `unknown` once no hook came for WORKING_TTL_MS.
+// Waiting and finished never expire. Stop does not run when the user interrupts a turn. Inside Mirador
+// Claude Code itself reports OSC 7501 `state=idle` right after Esc, so a cut turn reads `finished` at once
+// (src/attention/store.ts). For when no OSC 7501 report decides (a version without it, or after its
+// `state=clear`), each tool event re-sends working with the TTL: then a cut turn reads `unknown` once no
+// hook came for WORKING_TTL_MS.
 // Each report also carries session=<session_id>, which Mirador records to resume with `--resume <id>`.
 // For "where it left off" (src/memory/left-off.ts) it also sends, after that report and on the same
 // connection, one `left-off` line with a documented hook field, cut to 16 KiB:
