@@ -5,7 +5,8 @@
 // and ends with the result (dismissable), naming where the agents it left asleep are when the
 // sleeping list (sleeping.js) holds exactly those. It reads GET /api/terminals/launches once at start, on the `launches` event (a
 // batch answered with a batchId) and when the window shows again, then every POLL_MS only while
-// a run is active. The free memory outside a memory wait is the resources poller's (resources.js).
+// a run is running (also a wake waiting for opencode's version, #124: shown and pausable, but not active, so it
+// blocks nothing). The free memory outside a memory wait is the resources poller's (resources.js).
 // - Blocking: while a run is active every element with data-launch-block gets aria-disabled and
 //   the reason as tooltip, and a capture listener drops its clicks; the feature's own handlers
 //   and `disabled` stay as they are. Anything else that opens an agent (a row's double click or
@@ -28,6 +29,8 @@ const DISMISSED_KEEP = 40;
 
 let status = null;
 let active = false;
+/** Any run is running, active or still waiting for opencode's version: the bar polls and Pausar works. */
+let running = false;
 let timer = null;
 let polling = null;
 let pausing = false;
@@ -122,10 +125,12 @@ async function read() {
     status = null;
   }
   for (const run of status?.runs ?? []) if (run.state === 'running') seen.add(run.id);
+  running = (status?.runs ?? []).some((run) => run.state === 'running');
+  if (!running) pausing = false;
   setActive(!!status?.active);
   await showNewAgents();
   render();
-  if (active && document.visibilityState === 'visible') timer = setTimeout(poll, POLL_MS);
+  if (running && document.visibilityState === 'visible') timer = setTimeout(poll, POLL_MS);
 }
 
 /** Shows as tabs the agents the server opened since the last read, keeping the active terminal and the focus. */
@@ -198,7 +203,7 @@ function dropBlocked(event) {
 
 /** Pausar: every running run starts nothing more; the agents already open stay. */
 async function pauseAll() {
-  if (pausing || !active) return;
+  if (pausing || !running) return;
   const ids = (status?.runs ?? []).filter((run) => run.state === 'running').map((run) => run.id);
   pausing = true;
   render();

@@ -20,12 +20,16 @@ export function blockedActions(status) {
 const sum = (runs, pick) => runs.reduce((total, run) => total + (Number(pick(run)) || 0), 0);
 const known = (runs) => runs.every((run) => Array.isArray(run.notOpened));
 
-/** The wait the bar names: a memory wait first (it holds every run), else a batch settling. */
+/**
+ * The wait the bar names: a memory wait first (it holds every run), else a batch settling, else a wake waiting for
+ * opencode's version before it may start (#124; that run is not `active`, so it blocks nothing).
+ */
 function currentWait(running, now) {
   const memory = running.find((run) => run.wait?.reason === 'memory')?.wait;
   if (memory) return { reason: 'memory', missingBytes: memory.missingBytes, memAvailable: memory.memAvailable };
   const settle = running.find((run) => run.wait?.reason === 'settle' && run.wait.until)?.wait;
   if (settle) return { reason: 'settle', seconds: Math.max(0, Math.ceil((Date.parse(settle.until) - now) / 1000)) };
+  if (running.some((run) => run.wait?.reason === 'version')) return { reason: 'version' };
   return null;
 }
 
@@ -96,6 +100,7 @@ export function barText(bar, { t, bytes, nameOf }) {
     if (bar.sleeping) parts.push(asleep(bar, { t, nameOf }));
     if (bar.wait?.reason === 'settle') parts.push(t('launch.nextBatch', { seconds: bar.wait.seconds }));
     if (bar.wait?.reason === 'memory') parts.push(t('launch.waitMemory', { missing: bytes(bar.wait.missingBytes) }));
+    if (bar.wait?.reason === 'version') parts.push(t('launch.waitVersion'));
     if (typeof bar.memAvailable === 'number') parts.push(t('launch.free', { free: bytes(bar.memAvailable) }));
     return parts.join(' · ');
   }

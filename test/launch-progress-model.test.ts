@@ -128,3 +128,17 @@ test('S2 fidelity: the sleeping part names the workspace and the saved session w
   // No sleepers: nothing about them, whatever the list holds.
   assert.equal(text(asleep([{}]), es, { active: false, runs: [{ ...done, sleeping: 0 }] }), 'Listo: 4 abiertos');
 });
+
+test('#124: a wake waiting for opencode\'s version shows the wait, stays a running bar (Pausar) and blocks nothing, since the server refuses nothing meanwhile', () => {
+  const version = { reason: 'version', until: null, memAvailable: null, reserveBytes: null, missingBytes: null };
+  const status = { active: false, runs: [run({ id: 'w1', kind: 'wake', total: 1, opened: 0, queued: 1, wait: version })] };
+  const bar = launchBar(status, { now: NOW });
+  assert.equal(bar?.phase, 'running');
+  assert.deepEqual(bar?.runIds, ['w1']);
+  assert.equal(barText(bar, en), "Waking agents: 0 of 1 · waiting for opencode's version…");
+  assert.equal(barText(bar, es), 'Despertando agentes: 0 de 1 · esperando la versión de opencode…');
+  assert.deepEqual(blockedActions(status), []);
+  // Beside a restore waiting for memory, the memory wait is the one named, as for a turn.
+  const both = launchBar({ active: true, runs: [run({ total: 2, opened: 0, queued: 2, wait: memory(1 * GB, 3 * GB) }), status.runs[0]] }, { now: NOW });
+  assert.equal(barText(both, en), 'Restoring agents: 0 of 3 · waiting for free memory (2 GB short) · 1 GB free');
+});

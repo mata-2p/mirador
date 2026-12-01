@@ -116,6 +116,12 @@ export interface RestoreOptions {
   sleep?(ms: number): Promise<void>;
   /** The server's launch gate (src/system/memory-gate.ts): batches that settle, and enough memory. */
   gate?: LaunchGate;
+  /**
+   * What a record of agent `agent` (its catalog id; absent: the configured agentCommand) waits for before it
+   * starts, null when it may start now: the server's opencode version and bridge (#124), for opencode records only
+   * (asking begins the read). The restore and a wake wait for it before they take their launch run, never inside one.
+   */
+  ready?(agent?: string): Promise<unknown> | null;
 }
 
 /** Pause between two agents Mirador opens in a row: at restore and in a batch (src/terminals/open-many.ts). */
@@ -444,7 +450,11 @@ export class OpenAgents {
    * Despertar: reopens the sleeping agents `select` names (one id, one workspace's, or all) the way
    * restore() reopens, in one launch run of kind 'wake' that queues behind any other run. Null when
    * none matches, before restore() or once the server stops. `done` settles when the run ends; what
-   * it did not open (low memory, Pausar, shutdown) sleeps on.
+   * it did not open (low memory, Pausar, shutdown) sleeps on. When one of the records must wait
+   * (`options.ready`: an opencode record before its version is read), its run is in the gate at once, waiting for
+   * the version (`waiting: 'version'`), so the loading bar shows it and Pausar cancels it, but it is not active
+   * until that is done: an active run refuses agents opened by hand (409), and the wait must not. Pausar or a
+   * shutdown meanwhile leaves them all asleep.
    */
   wake(select: { id?: string; workspaceId?: string } = {}): { runId: string | null; count: number; done: Promise<{ restored: number; dropped: number }> } | null {
     const options = this.reopenWith;
@@ -453,10 +463,25 @@ export class OpenAgents {
     );
     if (!options || this.kept || !records.length) return null;
     for (const record of records) this.waking.add(record);
-    const run = options.gate?.run({ kind: 'wake', total: records.length });
-    // A session an open agent already continues starts fresh: two agents never share one.
-    const continued = new Set([...this.live.values()].flatMap((record) => [record.sessionFile, record.session ?? null]).filter((key) => key !== null));
-    const done = this.reopen(records, options, run, (record) => this.sleepers.includes(record), continued)
+    const reopen = (run: LaunchRun | undefined) => {
+      // A session an open agent already continues starts fresh: two agents never share one.
+      const continued = new Set([...this.live.values()].flatMap((record) => [record.sessionFile, record.session ?? null]).filter((key) => key !== null));
+      return this.reopen(records, options, run, (record) => this.sleepers.includes(record), continued);
+    };
+    const waits = records.map((record) => options.ready?.(record.agent)).filter((wait) => wait);
+    const run = options.gate?.run({ kind: 'wake', total: records.length, ...(waits.length ? { waiting: 'version' as const } : {}) });
+    const reopening = !waits.length
+      ? reopen(run)
+      : Promise.allSettled(waits).then(() => {
+          if (this.kept || run?.cancelled()) {
+            run?.end(foldersOf(records.filter((record) => this.sleepers.includes(record))));
+            return { restored: 0, dropped: 0, lowMemory: 0, stopped: true };
+          }
+          // Synchronously after the read: an open that waited for it asks for 409 one turn later (server.ts).
+          run?.ready();
+          return reopen(run);
+        });
+    const done = reopening
       .then(({ restored, dropped, lowMemory }) => {
         if (lowMemory) this.log(`mirador: ${lowMemory} sleeping agent(s) not woken: available memory stayed under the reserve; they sleep on`);
         return { restored, dropped };
@@ -477,9 +502,12 @@ export class OpenAgents {
    * continuing each one's session when its file is still valid. Stops at keep(). With a gate,
    * each agent also waits for its turn; when the gate gives up on memory the rest keep their
    * records for the next start (one log line), and a closed gate stops the restore. The agents
-   * that had finished their turn are not reopened: they sleep (lazy restore).
+   * that had finished their turn are not reopened: they sleep (lazy restore). Records whose agent must wait
+   * (`options.ready`) reopen after the others, in a second launch run once it is done. Once the shutdown began
+   * (keep()) it does nothing at all: no previous agent is ended, no record changes.
    */
   async restore(options: RestoreOptions): Promise<{ restored: number; dropped: number }> {
+    if (this.kept) return { restored: 0, dropped: 0 };
     this.reopenWith = options;
     const stillRunning = new Set(this.pending.length > 0 && options.endPrevious ? await options.endPrevious([...this.pending]) : []);
     this.stillRunning = stillRunning;
@@ -494,16 +522,36 @@ export class OpenAgents {
       this.save();
     }
     const queue = this.pending.filter((record) => !stillRunning.has(record.id));
-    const run = queue.length > 0 ? options.gate?.run({ kind: 'restore', total: queue.length, sleeping: asleep.length }) : undefined;
-    const { restored, dropped, lowMemory } = await this.reopen(queue, options, run, (record) => this.pending.includes(record), new Set());
-    if (lowMemory) this.log(`mirador: ${lowMemory} open agent(s) not reopened: available memory stayed under the reserve; their records stay for the next start`);
-    return { restored, dropped };
+    // The records that may start now reopen first; those that wait, in their own run once they may.
+    const waits = new Map(queue.map((record) => [record, options.ready?.(record.agent) ?? null]));
+    const now = queue.filter((record) => !waits.get(record));
+    const later = queue.filter((record) => waits.get(record));
+    const queued = (record: OpenAgentRecord) => this.pending.includes(record);
+    const continued = new Set<string>();
+    const total = { restored: 0, dropped: 0, lowMemory: 0 };
+    const add = (part: { restored: number; dropped: number; lowMemory: number }) => {
+      total.restored += part.restored;
+      total.dropped += part.dropped;
+      total.lowMemory += part.lowMemory;
+    };
+    // Pausar, low memory or the shutdown in the first run stop the restore, as they did before.
+    const first = now.length ? await this.reopen(now, options, options.gate?.run({ kind: 'restore', total: now.length, sleeping: asleep.length }), queued, continued) : null;
+    if (first) add(first);
+    if (later.length && !first?.stopped) {
+      await Promise.allSettled(later.map((record) => waits.get(record)));
+      if (!this.kept) add(await this.reopen(later, options, options.gate?.run({ kind: 'restore', total: later.length, sleeping: first ? 0 : asleep.length }), queued, continued));
+    } else if (later.length && first?.lowMemory) {
+      total.lowMemory += later.filter(queued).length;
+    }
+    if (total.lowMemory) this.log(`mirador: ${total.lowMemory} open agent(s) not reopened: available memory stayed under the reserve; their records stay for the next start`);
+    return { restored: total.restored, dropped: total.dropped };
   }
 
   /**
    * Opens an agent for each record of `queue`, one after another, as restore() and wake() do. A
    * record no longer `queued` (replaced meanwhile by an agent opened in its folder) is skipped; a
-   * session file one opened before continues (`continued`) starts fresh. Stops at keep(), a
+   * session file one opened before continues (`continued`) starts fresh. Its records may all start now (the
+   * caller waited for `options.ready` before it took `run`). Stops at keep(), a
    * cancelled run, or low memory (`lowMemory`: how many records it left then). Ends `run` with the
    * folders it left, for the loading bar.
    */
@@ -513,7 +561,7 @@ export class OpenAgents {
     run: LaunchRun | undefined,
     queued: (record: OpenAgentRecord) => boolean,
     continued: Set<string>,
-  ): Promise<{ restored: number; dropped: number; lowMemory: number }> {
+  ): Promise<{ restored: number; dropped: number; lowMemory: number; stopped: boolean }> {
     const delayMs = options.delayMs ?? RESTORE_DELAY_MS;
     const pause = options.sleep ?? sleep;
     let restored = 0;
@@ -597,10 +645,10 @@ export class OpenAgents {
       }
     } finally {
       // The records it left (low memory, Pausar, shutdown) name the folders the loading bar lists.
-      const left = new Map(queue.filter(queued).map(({ workspaceId, rel }) => [JSON.stringify([workspaceId, rel]), { workspaceId, rel }]));
-      run?.end([...left.values()]);
+      run?.end(foldersOf(queue.filter(queued)));
     }
-    return { restored, dropped, lowMemory };
+    // Stopped before the end (keep(), a cancelled run, low memory): every record it went through is dropped.
+    return { restored, dropped, lowMemory, stopped: queue.some(queued) };
   }
 
   /** Drops a record not reopened (pending or sleeping) and writes the rest. */
@@ -649,6 +697,11 @@ export function provideOpenAgents(registry: object, openAgents: OpenAgents): voi
 
 export function openAgentsOf(registry: object): OpenAgents | undefined {
   return instances.get(registry);
+}
+
+/** The folders of `records`, each once: what a launch run left, for the loading bar. */
+function foldersOf(records: OpenAgentRecord[]): Array<{ workspaceId: string; rel: string }> {
+  return [...new Map(records.map(({ workspaceId, rel }) => [JSON.stringify([workspaceId, rel]), { workspaceId, rel }])).values()];
 }
 
 /** What a record could continue, as recorded (not checked on disk): its session id, then its session file. */
