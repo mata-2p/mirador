@@ -252,7 +252,7 @@ async function main(): Promise<void> {
     scopes: scopes.enabled,
     stopScopes: stopLogged,
     oomKilled: (unit) => scopeOomKilled(unit),
-    // #133: a closing agent gets SIGTERM and up to 5 s to exit before the hangup and the scope stop.
+    // #133: a closing agent gets SIGTERM and up to 10 s to exit before the hangup and the scope stop.
     // The log tells whether the agent exited or the bound ran out (pids only, never a command line).
     askToExit: (pid) =>
       askToExit(pid, CLEAN_EXIT_WAIT_MS)?.then(({ pids, exited, elapsedMs }) => {

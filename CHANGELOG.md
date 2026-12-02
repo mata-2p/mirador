@@ -17,9 +17,9 @@ All notable changes to Mirador, written for the people who run it. The format fo
 ### Fixed
 
 - Closing an agent (×, idle sleep or Mirador's own stop) now asks it to exit first: Mirador sends it SIGTERM and
-  gives it up to 5 s, then hangs up its terminal and stops its scope. Before, the hangup and the scope stop came
+  gives it up to 10 s, then hangs up its terminal and stops its scope. Before, the hangup and the scope stop came
   at once, and an agent still shutting down was SIGKILLed after systemd's 10 s stop timeout. At shutdown every
-  agent is asked at the same time, so the wait is 5 s in all. The scope stop stays as the backstop for an agent
+  agent is asked at the same time, so the wait is 10 s in all. The scope stop stays as the backstop for an agent
   that ignores the request and for what it left running (#133).
 
 ## [0.3.0-rc.1] - 2026-12-02
