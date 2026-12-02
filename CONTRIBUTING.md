@@ -61,6 +61,7 @@ tracking the maintainer's private folders (feature documents and design artboard
 | Commits | [Conventional Commits](https://www.conventionalcommits.org/): `feat(server): …`, `fix(ui): …`, `docs: …`. |
 | Language | English for code, comments, UI copy and docs. |
 | Secrets | CI scans the git history with [gitleaks](https://github.com/gitleaks/gitleaks). Example tokens belong in the files `.gitleaks.toml` allows; never commit a real one, a rewrite of the history would be needed. |
+| License | Contributions are accepted under the [Apache License 2.0](LICENSE), the same license as the project. |
 
 [docs/extending.md](docs/extending.md) explains how a feature plugs in. Its
 [rules that stay](docs/extending.md#6-rules-that-stay) (loopback only, Host and Origin checks, session token, folder

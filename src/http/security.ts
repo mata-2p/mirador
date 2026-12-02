@@ -91,6 +91,17 @@ export class LaunchNonces {
     this.pending.delete(key);
     return expiresAt !== undefined && now <= expiresAt;
   }
+
+  /**
+   * Forgets every link still pending, so none of them opens a session afterwards.
+   *
+   * "Sign out the other windows" ends what the other sessions hold open; a link already handed out
+   * is the same risk one step earlier, and docs/security.md promises the other windows need a new
+   * one (#68).
+   */
+  clear(): void {
+    this.pending.clear();
+  }
 }
 
 /**
@@ -162,6 +173,18 @@ export class SessionClosers {
       for (const close of closers ?? []) close();
     }
   }
+}
+
+/**
+ * What the server does with the tokens a sign-out forgot (signOutOthersRoute): drops every launch
+ * link still pending, then ends what they hold open. A link already handed out is the other windows'
+ * next way in, so the sign-out drops those too (#68), first, so a closer that throws leaves none.
+ */
+export function endSignedOut(closers: SessionClosers, nonces: LaunchNonces): (tokens: string[]) => void {
+  return (tokens) => {
+    nonces.clear();
+    closers.close(tokens);
+  };
 }
 
 const closersByApp = new WeakMap<object, SessionClosers>();
