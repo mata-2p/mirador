@@ -11,6 +11,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchBase } from './helpers/scratch.ts';
+import { LaunchNonces, SessionClosers, Sessions, endSignedOut } from '../src/http/security.ts';
+import { signOutOthersRoute } from '../src/http/routes/session.ts';
 
 const require = createRequire(import.meta.url);
 const WebSocket = require('ws');
@@ -306,6 +308,30 @@ test('a launch link issued before the sign-out cannot open a session after it', 
   // And it opened nothing: no session exists to use.
   const body = (await refused.json().catch(() => ({}))) as { token?: string };
   assert.equal(body.token, undefined);
+});
+
+// #68: no real closer throws on demand over HTTP, so this wires the route the way src/server.ts does,
+// with a closer that throws. The server answers a thrown handler with 500 { error: 'internal error' }.
+test('a closer that throws during the sign-out still leaves no launch link pending', async () => {
+  const sessions = new Sessions(32);
+  const nonces = new LaunchNonces(60_000);
+  const closers = new SessionClosers();
+  const caller = sessions.create();
+  const phone = sessions.create();
+  const pending = nonces.issue();
+  const failure = new Error('socket already gone');
+  closers.add(phone, () => {
+    throw failure;
+  });
+  const route = signOutOthersRoute(sessions, endSignedOut(closers, nonces));
+  let answered = false;
+  const res = { writeHead: () => (answered = true), end: () => (answered = true) };
+  const req = { headers: { authorization: `Bearer ${caller}` } };
+
+  await assert.rejects(async () => route.handler({ req, res, url: new URL('http://127.0.0.1/api/session/others'), params: {} } as any), failure);
+  assert.equal(answered, false, 'the route answers nothing itself; the server turns the error into a 500');
+  assert.deepEqual([sessions.has(caller), sessions.has(phone)], [true, false], 'the other session is already forgotten');
+  assert.equal(nonces.consume(pending), false, 'the pending link must be dropped even though a closer threw');
 });
 
 test('S11: a wrong Host, another method or path, and an altered or truncated token clear nothing', async () => {

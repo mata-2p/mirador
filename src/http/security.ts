@@ -175,6 +175,18 @@ export class SessionClosers {
   }
 }
 
+/**
+ * What the server does with the tokens a sign-out forgot (signOutOthersRoute): drops every launch
+ * link still pending, then ends what they hold open. A link already handed out is the other windows'
+ * next way in, so the sign-out drops those too (#68), first, so a closer that throws leaves none.
+ */
+export function endSignedOut(closers: SessionClosers, nonces: LaunchNonces): (tokens: string[]) => void {
+  return (tokens) => {
+    nonces.clear();
+    closers.close(tokens);
+  };
+}
+
 const closersByApp = new WeakMap<object, SessionClosers>();
 
 /** Lets route modules reach the server's SessionClosers through `app` (the terminal registry). */
