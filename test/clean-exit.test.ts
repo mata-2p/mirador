@@ -18,9 +18,20 @@ const pty = createRequire(import.meta.url)('node-pty') as { spawn: (...args: Par
 const linuxOnly = { skip: process.platform !== 'linux' && 'reads /proc to find the agent process' };
 
 const scratch: string[] = [];
-const leftovers = new Set<number>();
+/** Every process a test started, with its start time, so cleanup never kills a process that reused the pid. */
+const leftovers = new Map<number, string | undefined>();
+const startTime = (pid: number): string | undefined => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+  } catch {
+    return undefined;
+  }
+};
+const track = (pid: number): void => void leftovers.set(pid, startTime(pid));
 after(async () => {
-  for (const pid of leftovers) {
+  for (const [pid, started] of leftovers) {
+    if (started === undefined || startTime(pid) !== started) continue; // gone, or another process now
     try {
       process.kill(pid, 'SIGKILL');
     } catch {
@@ -70,7 +81,7 @@ async function setup(onTerm: string, options: { scopes: boolean; exitWaitMs?: nu
   const spawn: SpawnFn = (file, args, opts) => {
     const command = file === 'systemd-run' ? args.slice(args.indexOf('--') + 1) : [file, ...args];
     const real = pty.spawn(command[0], command.slice(1), opts);
-    leftovers.add(real.pid);
+    track(real.pid);
     const index = spawned++;
     return {
       get pid() {
@@ -107,7 +118,7 @@ async function setup(onTerm: string, options: { scopes: boolean; exitWaitMs?: nu
     open: async (n) => {
       const info = registry.create({ cwd: dir, kind: 'agent', cols: 80, rows: 24, workspaceId: 'dev', rel: '', agentArgs: [String(n)] });
       const pid = await waitFor(() => Number(readFileSync(join(dir, `pid-${n}`), 'utf8')) || undefined, `fake agent ${n} to start`);
-      leftovers.add(pid);
+      track(pid);
       start = Date.now();
       return { id: info.id, pid };
     },
@@ -203,7 +214,7 @@ test('#133: a shell terminal is hung up at once, with no request', linuxOnly, as
   const info = s.registry.create({ cwd: s.dir, kind: 'shell', cols: 80, rows: 24, workspaceId: 'dev', rel: '' });
   s.registry.write(info.id, `${join(s.dir, 'agent.sh')} 0\n`);
   const pid = await waitFor(() => Number(readFileSync(join(s.dir, 'pid-0'), 'utf8')) || undefined, 'the shell job to start');
-  leftovers.add(pid);
+  track(pid);
 
   s.registry.close(info.id);
 

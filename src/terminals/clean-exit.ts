@@ -40,12 +40,20 @@ function gone(pid: number, starttime: string): boolean {
   return !stat || stat.state === 'Z' || stat.state === 'X' || stat.starttime !== starttime;
 }
 
+/** How an exit request ended: every asked process exited, or the bound ran out first. */
+export interface ExitOutcome {
+  /** The processes that got SIGTERM. */
+  pids: number[];
+  exited: boolean;
+  elapsedMs: number;
+}
+
 /**
  * Sends SIGTERM to what `shellPid` (a terminal's bash) runs, and returns a promise that resolves once
- * each of those processes exited, or after `waitMs`. Returns undefined, sending nothing, when bash runs
- * nothing (the agent already ended) or /proc cannot tell (macOS, bash gone).
+ * each of those processes exited, or after `waitMs`, telling which. Returns undefined, sending nothing,
+ * when bash runs nothing (the agent already ended) or /proc cannot tell (macOS, bash gone).
  */
-export function askToExit(shellPid: number, waitMs: number): Promise<void> | undefined {
+export function askToExit(shellPid: number, waitMs: number): Promise<ExitOutcome> | undefined {
   const shell = procStat(shellPid);
   if (!shell) return undefined;
   let children: number[];
@@ -66,10 +74,13 @@ export function askToExit(shellPid: number, waitMs: number): Promise<void> | und
     }
   }
   if (asked.length === 0) return undefined;
-  const deadline = Date.now() + waitMs;
+  const started = Date.now();
+  const deadline = started + waitMs;
+  const pids = asked.map(({ pid }) => pid);
   return new Promise((resolve) => {
     const check = () => {
-      if (asked.every(({ pid, starttime }) => gone(pid, starttime)) || Date.now() >= deadline) return resolve();
+      const exited = asked.every(({ pid, starttime }) => gone(pid, starttime));
+      if (exited || Date.now() >= deadline) return resolve({ pids, exited, elapsedMs: Date.now() - started });
       setTimeout(check, Math.min(POLL_MS, Math.max(0, deadline - Date.now())));
     };
     check();

@@ -100,7 +100,7 @@ export interface RegistryOptions {
    * passed; undefined when nothing was asked (askToExit in src/terminals/clean-exit.ts). Without it, or
    * when it asks nothing, a close hangs up at once, as for shell and git terminals.
    */
-  askToExit?: (pid: number) => Promise<void> | undefined;
+  askToExit?: (pid: number) => Promise<unknown> | undefined;
 }
 
 interface Terminal {
@@ -553,7 +553,7 @@ export class TerminalRegistry {
   }
 
   /** The exit request for a running agent terminal, or undefined when there is nothing to ask. */
-  private askToExit(terminal: Terminal): Promise<void> | undefined {
+  private askToExit(terminal: Terminal): Promise<unknown> | undefined {
     const pid = terminal.pty.pid;
     const { askToExit } = this.options;
     if (!askToExit || terminal.info.kind !== 'agent' || terminal.info.status !== 'running' || terminal.ptyExited) return undefined;

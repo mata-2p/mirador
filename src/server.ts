@@ -246,7 +246,15 @@ async function main(): Promise<void> {
     stopScopes: (units) => stopScopes(units),
     oomKilled: (unit) => scopeOomKilled(unit),
     // #133: a closing agent gets SIGTERM and up to 5 s to exit before the hangup and the scope stop.
-    askToExit: (pid) => askToExit(pid, CLEAN_EXIT_WAIT_MS),
+    // The log tells whether the agent exited or the bound ran out (pids only, never a command line).
+    askToExit: (pid) =>
+      askToExit(pid, CLEAN_EXIT_WAIT_MS)?.then(({ pids, exited, elapsedMs }) => {
+        console.log(
+          exited
+            ? `mirador: agent ${pids.join(' ')} exited ${elapsedMs} ms after SIGTERM`
+            : `mirador: agent ${pids.join(' ')} still running ${elapsedMs} ms after SIGTERM; hanging up and stopping its scope`,
+        );
+      }),
   });
   // The agents open when Mirador last stopped or died, reopened once the server is up.
   // `agentCommand`: the agent a record without a catalog id runs, so idle sleep knows how it resumes.
