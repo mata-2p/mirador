@@ -136,7 +136,7 @@ test('subscribers hear when a terminal is created, exits and is closed', () => {
   const unsubscribe = registry.subscribe((event) => events.push(`${event.type}:${event.info.status}`));
   const { id } = registry.create({ cwd: '/tmp', kind: 'shell', cols: 80, rows: 24, workspaceId: 'dev', rel: '' });
   spawned[0].emitExit(1);
-  registry.close(id);
+  registry.close(id, 'api');
   unsubscribe();
   registry.create({ cwd: '/tmp', kind: 'shell', cols: 80, rows: 24, workspaceId: 'dev', rel: '' });
   assert.deepEqual(events, ['created:running', 'exited:exited', 'closed:exited']);
@@ -227,7 +227,7 @@ test('a terminal killed by a signal reports it on its info and its exited event;
 test('close kills a running terminal and forgets it', () => {
   const { registry, spawned } = setup();
   const { id } = registry.create({ cwd: '/tmp', kind: 'shell', cols: 80, rows: 24, workspaceId: 'dev', rel: '' });
-  registry.close(id);
+  registry.close(id, 'api');
   assert.equal(spawned[0].killed, true);
   assert.equal(registry.get(id), undefined);
   assert.deepEqual(registry.list(), []);

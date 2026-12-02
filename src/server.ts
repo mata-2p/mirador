@@ -79,7 +79,7 @@ import { AGENT_RC } from './terminals/agent-rc.ts';
 import { TerminalRegistry, type SpawnFn } from './terminals/registry.ts';
 import { decideScopes, probeScopes, scopeOomKilled, scopeUnit, stopScopes } from './terminals/scopes.ts';
 import { askToExit, CLEAN_EXIT_WAIT_MS } from './terminals/clean-exit.ts';
-import { closeLine, scopeStopLine, stampLines } from './log.ts';
+import { closeLine, LOG_REASON, scopeStopLine, stampLines } from './log.ts';
 import { ensureSpawnHelper } from './system/pty-helper.ts';
 import { LaunchGate, limitsFromConfig, provideLaunchGate } from './system/memory-gate.ts';
 import { runShutdownHooks, type ShutdownHook } from './system/shutdown-hooks.ts';
@@ -263,7 +263,7 @@ async function main(): Promise<void> {
         );
       }),
     // One line per close, with the terminal and why: window (×), api, idle-sleep or shutdown (#129).
-    onClose: (info, reason) => console.log(closeLine(info, reason === 'sleep' ? 'idle-sleep' : reason)),
+    onClose: (info, reason) => console.log(closeLine(info, LOG_REASON[reason])),
   });
   // The agents open when Mirador last stopped or died, reopened once the server is up.
   // `agentCommand`: the agent a record without a catalog id runs, so idle sleep knows how it resumes.

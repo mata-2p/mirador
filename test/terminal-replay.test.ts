@@ -100,7 +100,7 @@ test('a closed terminal reports no exit after it was closed', () => {
   const { registry, id, pty } = setup(200);
   const events: string[] = [];
   registry.subscribe((event) => events.push(event.type));
-  registry.close(id);
+  registry.close(id, 'api');
   pty.emitExit(0);
 
   assert.deepEqual(events, ['closed']);

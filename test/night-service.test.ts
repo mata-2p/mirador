@@ -522,7 +522,7 @@ test('at night start each pending note is delivered once: terminal notes to it, 
     const forGone = await s.notes.add({ workspaceId: 'dev', terminalId: gone, text: 'Old: clean up.' });
     const forNobody = await s.notes.add({ workspaceId: 'ops', text: 'Ops: check the logs.' });
     s.link.connected.delete(other);
-    s.terminals.close(gone);
+    s.terminals.close(gone, 'api');
 
     s.service.setActive(true);
     await s.service.noteDelivery;
@@ -751,7 +751,7 @@ test('the reminder lists each agent’s task, and a closed agent’s task is for
     s.service.assignTask(alpha, TASK);
     const agents = () => s.service.reminder().workspaces.flatMap((w) => w.agents.map((a) => [a.terminalId, a.task]));
     assert.deepEqual(agents(), [[alpha, TASK], [beta, null]]);
-    s.terminals.close(alpha);
+    s.terminals.close(alpha, 'api');
     s.service.disconnected(alpha);
     const again = s.open('dev', 'alpha');
     assert.deepEqual(agents(), [[beta, null], [again, null]]);

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchBase } from './helpers/scratch.ts';
 import { STAMP } from './helpers/server-log.ts';
+import { parseTimespan, stopScopes } from '../src/terminals/scopes.ts';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 /** One whole line of the output: the stamp, a space, then `text` (a regular expression source). */
@@ -106,12 +107,25 @@ before(async () => {
   await mkdir(join(scratch, 'cfg', 'mirador'), { recursive: true });
   // Like `systemd-run --scope`, the fake runs the command after `--` in place.
   await writeFile(join(bin, 'systemd-run'), '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
-  // `stop` succeeds; `is-active` prints the state in states/<unit> (default inactive).
+  // `show` says systemd's stop timeout is 3 s. `stop` succeeds, unless stop/<unit> says: not-loaded and denied fail
+  // as the real one does, hang never answers, slow takes 2.3 s (at that timeout). `is-active` prints states/<unit>
+  // (default inactive). Each call is logged with the pid that ran it.
   await mkdir(join(scratch, 'states'), { recursive: true });
+  await mkdir(join(scratch, 'stop'), { recursive: true });
   await writeFile(join(bin, 'systemctl'), [
     '#!/bin/sh',
+    `printf '%s %s\\n' "$PPID" "$*" >> '${join(scratch, 'systemctl.log')}'`,
     'what="$2"; shift 3',
-    'if [ "$what" = stop ]; then exit 0; fi',
+    'if [ "$what" = show ]; then echo DefaultTimeoutStopUSec=3s; exit 0; fi',
+    'if [ "$what" = stop ]; then',
+    `  case "$(cat '${join(scratch, 'stop')}'/"$1" 2>/dev/null)" in`,
+    '    not-loaded) echo "Failed to stop $1: Unit $1 not loaded." >&2; exit 5 ;;',
+    '    denied) echo "Failed to stop $1: Access denied" >&2; exit 1 ;;',
+    '    hang) exec sleep 10 ;;',
+    '    slow) sleep 2.3 ;;',
+    '  esac',
+    '  exit 0',
+    'fi',
     `if [ "$what" = is-active ]; then for unit in "$@"; do if [ -f '${join(scratch, 'states')}'/"$unit" ]; then cat '${join(scratch, 'states')}'/"$unit"; else echo inactive; fi; done; exit 0; fi`,
     'exit 1',
     '',
@@ -119,7 +133,7 @@ before(async () => {
   // The user journal: a unit listed in timed-out has the result 'timeout' (systemd's stop timed out and it sent SIGKILL).
   await writeFile(join(bin, 'journalctl'), [
     '#!/bin/sh',
-    `printf '%s\\n' "$*" >> '${join(scratch, 'journalctl.log')}'`,
+    `printf '%s %s\\n' "$PPID" "$*" >> '${join(scratch, 'journalctl.log')}'`,
     'case " $* " in *" UNIT_RESULT=timeout "*) ;; *) exit 0 ;; esac',
     'for arg in "$@"; do',
     '  case "$arg" in USER_UNIT=*)',
@@ -170,10 +184,11 @@ test('any other DELETE /api/terminals/:id: the close is logged with reason api',
 test('a scope stop that does not finish is logged: systemd timed out and killed it, or it still runs', SCOPES, async () => {
   const late = await openAgent('delta');
   await writeFile(join(scratch, 'timed-out'), `mirador-agent-${late}.scope\n`);
+  await writeFile(join(scratch, 'stop', `mirador-agent-${late}.scope`), 'slow');
   assert.equal((await api('DELETE', `/api/terminals/${late}`)).status, 204);
   await logged(line(`mirador: scope mirador-agent-${late}\\.scope did not stop cleanly: systemd's stop timed out, so it killed what was left \\(result timeout\\)`));
   const journal = await readFile(join(scratch, 'journalctl.log'), 'utf8');
-  assert.match(journal, new RegExp(`^--user .*UNIT_RESULT=timeout.* USER_UNIT=mirador-agent-${late}\\.scope`, 'm'), 'it asks the user journal for that unit\'s result');
+  assert.match(journal, new RegExp(`^\\d+ --user .*UNIT_RESULT=timeout.* USER_UNIT=mirador-agent-${late}\\.scope`, 'm'), 'it asks the user journal for that unit\'s result');
 
   const stuck = await openAgent('delta');
   await writeFile(join(scratch, 'states', `mirador-agent-${stuck}.scope`), 'deactivating\n');
@@ -196,4 +211,45 @@ test('restore at startup: the previous agent\'s scope stop is logged with its un
   await start();
   await logged(line(`mirador: stop scope mirador-agent-${gamma.id}\\.scope of workspace "dev" folder "gamma", reason: restore`));
   await logged(line(String.raw`mirador: reopened 1 agent\(s\), dropped 0`));
+});
+
+/** stopScopes as the server runs it, with the fakes above; resolves with the lines it logged and the calls this process made. */
+async function stopLogged(units: Record<string, string>, timeoutMs?: number) {
+  for (const [unit, how] of Object.entries(units)) await writeFile(join(scratch, 'stop', `${unit}.scope`), how);
+  const lines: string[] = [];
+  const running = await stopScopes(Object.keys(units), { command: join(bin, 'systemctl'), journal: join(bin, 'journalctl'), timeoutMs, log: (text) => lines.push(text) });
+  const mine = async (file: string) => (await readFile(join(scratch, file), 'utf8').catch(() => '')).split('\n').filter((call) => call.startsWith(`${process.pid} `));
+  return { lines, running, journal: await mine('journalctl.log'), systemctl: await mine('systemctl.log') };
+}
+
+test('a stop systemctl answers "not loaded" logs nothing; one failing with another error logs it', SCOPES, async () => {
+  const { lines } = await stopLogged({ 'mirador-agent-gone': 'not-loaded', 'mirador-agent-denied': 'denied' });
+  assert.deepEqual(lines, ['mirador: scope mirador-agent-denied.scope did not stop cleanly: systemctl stop failed: Failed to stop mirador-agent-denied.scope: Access denied']);
+});
+
+test('a stop that outlasts its timeout logs that systemctl gave no answer', SCOPES, async () => {
+  const { lines } = await stopLogged({ 'mirador-agent-hung': 'hang' }, 300);
+  assert.deepEqual(lines, ['mirador: scope mirador-agent-hung.scope did not stop cleanly: systemctl stop gave no answer within 300 ms']);
+});
+
+test('a stop that took systemd\'s stop timeout: the journal\'s result timeout when it has one, else the duration', SCOPES, async () => {
+  await writeFile(join(scratch, 'timed-out'), 'mirador-agent-killed.scope\n');
+  const { lines, journal } = await stopLogged({ 'mirador-agent-killed': 'slow', 'mirador-agent-late': 'slow', 'mirador-agent-quick': '' });
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.ok(lines.includes("mirador: scope mirador-agent-killed.scope did not stop cleanly: systemd's stop timed out, so it killed what was left (result timeout)"), lines.join('\n'));
+  assert.match(lines.find((text) => text.includes('mirador-agent-late')) ?? '', /^mirador: scope mirador-agent-late\.scope did not stop cleanly: the stop took \d+ ms, at systemd's stop timeout, so it likely killed what was left$/);
+  assert.equal(journal.filter((call) => call.includes('USER_UNIT=mirador-agent-late.scope')).length, 3, 'the journal is asked 3 times for a unit it has nothing on');
+  assert.ok(journal.every((call) => !call.includes('mirador-agent-quick')), 'a fast stop is never looked up');
+});
+
+test('when every stop was fast, no journalctl runs; systemd\'s stop timeout is read once per process', SCOPES, async () => {
+  const before = await stopLogged({});
+  const { lines, journal, systemctl } = await stopLogged({ 'mirador-agent-fast1': '', 'mirador-agent-fast2': '' });
+  assert.deepEqual(lines, []);
+  assert.deepEqual(journal, before.journal, 'no journalctl');
+  assert.equal(systemctl.filter((call) => call.includes(' show ')).length, 1, systemctl.join('\n'));
+});
+
+test('systemd\'s stop timeout as systemctl show prints it', () => {
+  assert.deepEqual(['10s', '1min 30s', '1.500000s', '500ms', 'infinity', '', 'soon'].map(parseTimespan), [10_000, 90_000, 1500, 500, Infinity, null, null]);
 });

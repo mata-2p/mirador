@@ -11,8 +11,8 @@ All notable changes to Mirador, written for the people who run it. The format fo
   (`2026-12-02T15:04:05.123-03:00 `); the text after it is unchanged. Every terminal close and every scope stop
   Mirador requests writes one line with the terminal (kind, id, workspace and folder) and the reason: `window`
   (×), `api` (any other `DELETE /api/terminals/:id`), `idle-sleep`, `restore` or `shutdown`. A scope stop that does
-  not finish (systemd's stop timeout and SIGKILL, a unit still running, a failed `systemctl stop`) writes one
-  more line (#129). The format is in docs/configuration.md.
+  not finish (systemd's stop timeout and SIGKILL, told from the stop's duration and the user journal; a unit still
+  running; a failed `systemctl stop`) writes one more line (#129). The format is in docs/configuration.md.
 
 ### Fixed
 

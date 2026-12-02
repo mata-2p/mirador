@@ -482,7 +482,7 @@ test('orderings: an agent closed while queued leaves the queue, its note stays p
     await s.note(c, 'For C.');
     s.service.setActive(true);
     await until(() => s.queue()?.queued === 2);
-    s.terminals.close(b);
+    s.terminals.close(b, 'api');
     s.service.disconnected(b);
     assert.deepEqual(items(s), [[c, 'note']]);
     await until(async () => (await s.store.pending()).find((note) => note.terminalId === b)?.pendingReason === 'the terminal is closed');

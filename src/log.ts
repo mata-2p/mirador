@@ -4,8 +4,14 @@
  * written. And the lines for a terminal close or a scope stop Mirador requests, with the reason.
  */
 
+import { StringDecoder } from 'node:string_decoder';
+import type { CloseReason } from './terminals/registry.ts';
+
 /** Why Mirador closes a terminal or stops a scope, as the log says it. */
 export type StopReason = 'window' | 'api' | 'idle-sleep' | 'restore' | 'shutdown';
+
+/** The log reason of each registry close reason (src/terminals/registry.ts). */
+export const LOG_REASON: Record<CloseReason, StopReason> = { window: 'window', api: 'api', sleep: 'idle-sleep', shutdown: 'shutdown' };
 
 const pad = (value: number, width = 2) => String(value).padStart(width, '0');
 
@@ -24,15 +30,22 @@ export function localTimestamp(date: Date): string {
  */
 export function stampLines(stream: NodeJS.WriteStream, now: () => Date = () => new Date()): void {
   const write = stream.write.bind(stream) as (chunk: string | Uint8Array, ...rest: unknown[]) => boolean;
+  // Both are per stream: stdout and stderr each have their own line start and their own pending bytes.
   let lineStart = true;
+  // Bytes (a Buffer, or a string in another encoding) are decoded here, so a character split across writes stays whole.
+  const decoder = new StringDecoder('utf8');
   stream.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
-    const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
-    if (text === '') return write(chunk, ...rest);
+    const encoding = typeof rest[0] === 'string' ? (rest[0] as BufferEncoding) : 'utf8';
+    const callback = typeof rest[0] === 'function' ? rest[0] : rest[1];
+    const text =
+      typeof chunk === 'string' && /^utf-?8$/i.test(encoding)
+        ? chunk
+        : decoder.write(typeof chunk === 'string' ? Buffer.from(chunk, encoding) : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    if (text === '') return write('', 'utf8', callback);
     const stamp = `${localTimestamp(now())} `;
     const stamped = (lineStart ? stamp : '') + text.replace(/\n(?=[^])/g, `\n${stamp}`);
     lineStart = text.endsWith('\n');
-    // write(chunk, callback) or write(chunk, encoding, callback): the text is now a string in UTF-8.
-    return typeof rest[0] === 'function' ? write(stamped, rest[0]) : write(stamped, 'utf8', rest[1]);
+    return write(stamped, 'utf8', callback);
   }) as typeof stream.write;
 }
 

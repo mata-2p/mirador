@@ -28,6 +28,16 @@ export function scopeCommand(unit: string, file: string, args: string[]): { file
  */
 export const STOP_TIMEOUT_MS = 20_000;
 
+/** How long one query may take: `systemctl show` and each journalctl read. */
+const QUERY_TIMEOUT_MS = 2000;
+/** systemd's own DefaultTimeoutStopSec, for a user manager that does not say its own. */
+const SYSTEMD_STOP_TIMEOUT_MS = 90_000;
+/** A stop that took at least systemd's stop timeout minus this ended at that timeout. */
+const AT_TIMEOUT_SLACK_MS = 1000;
+/** The journal may write a unit's result after its stop returns: this many reads, this far apart. */
+const JOURNAL_TRIES = 3;
+const JOURNAL_RETRY_MS = 300;
+
 /** What `command --user …args` printed, and why it failed: null when it exited 0, `timeout` when it ran out of time. */
 function systemctl(command: string, args: string[], timeoutMs: number): Promise<{ stdout: string; failure: string | null }> {
   return new Promise((resolve) =>
@@ -36,6 +46,55 @@ function systemctl(command: string, args: string[], timeoutMs: number): Promise<
     ),
   );
 }
+
+const SPAN_MS: Record<string, number> = { us: 0.001, ms: 1, s: 1000, min: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000, M: 2_629_800_000, y: 31_557_600_000 };
+
+/** A systemd time span as `systemctl show` prints it (`10s`, `1min 30s`, `infinity`) in ms; null when it is not one. */
+export function parseTimespan(text: string): number | null {
+  const value = text.trim();
+  if (value === 'infinity') return Infinity;
+  if (value === '') return null;
+  let total = 0;
+  for (const part of value.split(/\s+/)) {
+    const match = /^(\d+(?:\.\d+)?)(us|ms|s|min|h|d|w|M|y)$/.exec(part);
+    if (!match) return null;
+    total += Number(match[1]) * SPAN_MS[match[2]];
+  }
+  return total;
+}
+
+const stopTimeouts = new Map<string, Promise<number>>();
+
+/** The user manager's stop timeout (DefaultTimeoutStopUSec), read once per process; 90 s when it does not say. */
+function userStopTimeout(command: string): Promise<number> {
+  let timeout = stopTimeouts.get(command);
+  if (!timeout) {
+    timeout = systemctl(command, ['show', '-p', 'DefaultTimeoutStopUSec'], QUERY_TIMEOUT_MS).then(
+      ({ stdout }) => parseTimespan(stdout.replace(/^DefaultTimeoutStopUSec=/, '')) ?? SYSTEMD_STOP_TIMEOUT_MS,
+    );
+    stopTimeouts.set(command, timeout);
+  }
+  return timeout;
+}
+
+interface Stop {
+  failure: string | null;
+  /** How long `systemctl stop` took. */
+  ms: number;
+}
+
+/** Why the stop of one unit did not finish cleanly, or null when it did. */
+function stopProblem(stop: Stop, state: string | undefined, timedOut: boolean, atTimeout: boolean, timeoutMs: number): string | null {
+  // The surest cause wins: the journal's own result, then what systemctl said, then the unit's state, last the duration alone.
+  if (timedOut) return "systemd's stop timed out, so it killed what was left (result timeout)";
+  if (stop.failure === 'timeout') return `systemctl stop gave no answer within ${timeoutMs} ms`;
+  if (stop.failure !== null && !/not loaded/.test(stop.failure)) return `systemctl stop failed: ${stop.failure}`;
+  if (isRunning(state)) return `still ${state} after systemctl stop`;
+  if (atTimeout) return `the stop took ${stop.ms} ms, at systemd's stop timeout, so it likely killed what was left`;
+  return null;
+}
+
+const isRunning = (state: string | undefined) => state !== undefined && state !== '' && state !== 'inactive' && state !== 'failed';
 
 /**
  * Stops the scopes `units` (names without `.scope`) and everything still running in them,
@@ -46,9 +105,10 @@ function systemctl(command: string, args: string[], timeoutMs: number): Promise<
  * With `log`, a stop that did not finish writes one line per unit (#129): systemctl stop failed or gave no
  * answer in time, the unit still runs, or systemd's own stop timed out and it sent SIGKILL. That last one
  * leaves no trace in systemctl: the stop job still ends "done" (exit 0), and `--collect` unloads the unit at
- * once, so `systemctl show -p Result` no longer has it. The user manager logs it to the user journal as
- * "Unit failed" with `UNIT_RESULT=timeout` (as scopeOomKilled reads `oom-kill`), and one journalctl call
- * reads that for every unit stopped here. A unit already gone ("not loaded") is no failure.
+ * once. So each stop is timed, and only one that took the user manager's stop timeout (DefaultTimeoutStopUSec,
+ * read once) is looked up in the user journal, where the user manager logs "Unit failed" with
+ * `UNIT_RESULT=timeout` (as scopeOomKilled reads `oom-kill`). Without that line yet, the duration alone says
+ * so. When every stop was fast, no journalctl runs. A unit already gone ("not loaded") is no failure.
  */
 export async function stopScopes(
   units: string[],
@@ -57,36 +117,45 @@ export async function stopScopes(
   if (units.length === 0) return [];
   const command = options.command ?? 'systemctl';
   const timeoutMs = options.timeoutMs ?? STOP_TIMEOUT_MS;
-  const since = Math.floor(Date.now() / 1000);
-  const stops = await Promise.all(units.map((unit) => systemctl(command, ['stop', '--', `${unit}.scope`], timeoutMs)));
-  const states = (await systemctl(command, ['is-active', '--', ...units.map((unit) => `${unit}.scope`)], 5000)).stdout.split('\n');
-  const running = (i: number) => states[i] !== undefined && states[i] !== '' && states[i] !== 'inactive' && states[i] !== 'failed';
   const { log } = options;
-  if (log) {
-    const timedOut = await journalTimeouts(options.journal ?? 'journalctl', units, since);
+  const since = Math.floor(Date.now() / 1000);
+  const limit = log ? userStopTimeout(command) : undefined;
+  const stops: Stop[] = await Promise.all(
+    units.map(async (unit) => {
+      const started = Date.now();
+      const { failure } = await systemctl(command, ['stop', '--', `${unit}.scope`], timeoutMs);
+      return { failure, ms: Date.now() - started };
+    }),
+  );
+  const states = (await systemctl(command, ['is-active', '--', ...units.map((unit) => `${unit}.scope`)], 5000)).stdout.split('\n');
+  if (log && limit) {
+    const atTimeoutMs = (await limit) - AT_TIMEOUT_SLACK_MS;
+    const slow = units.filter((_, i) => stops[i].failure === null && stops[i].ms >= atTimeoutMs);
+    const timedOut = slow.length > 0 ? await journalTimeouts(options.journal ?? 'journalctl', slow, since) : new Set<string>();
     units.forEach((unit, i) => {
-      const failure = stops[i].failure;
-      const why = timedOut.has(`${unit}.scope`)
-        ? "systemd's stop timed out, so it killed what was left (result timeout)"
-        : failure === 'timeout'
-          ? `systemctl stop gave no answer within ${timeoutMs} ms`
-          : failure !== null && !/not loaded/.test(failure)
-            ? `systemctl stop failed: ${failure}`
-            : running(i)
-              ? `still ${states[i]} after systemctl stop`
-              : null;
+      const why = stopProblem(stops[i], states[i], timedOut.has(`${unit}.scope`), slow.includes(unit), timeoutMs);
       if (why) log(`mirador: scope ${unit}.scope did not stop cleanly: ${why}`);
     });
   }
-  return units.filter((_, i) => running(i));
+  return units.filter((_, i) => isRunning(states[i]));
 }
 
-/** The scopes of `units` the user journal says ended with result 'timeout' since `since` (Unix seconds); none when it cannot tell. */
+/**
+ * The scopes of `units` the user journal says ended with result 'timeout' since `since` (Unix seconds); none when it
+ * cannot tell. It asks up to JOURNAL_TRIES times, for the units not found yet.
+ */
 async function journalTimeouts(command: string, units: string[], since: number): Promise<Set<string>> {
-  const args = ['UNIT_RESULT=timeout', ...units.map((unit) => `USER_UNIT=${unit}.scope`), `--since=@${since}`, '-o', 'cat', '--output-fields=USER_UNIT', '-q', '--no-pager'];
-  const { stdout } = await systemctl(command, args, 2000);
-  // `-o cat` with --output-fields prints each value alone; a `USER_UNIT=` prefix is dropped too, should one come.
-  return new Set(stdout.split('\n').map((unit) => unit.trim().replace(/^USER_UNIT=/, '')).filter(Boolean));
+  const found = new Set<string>();
+  for (let attempt = 1; attempt <= JOURNAL_TRIES; attempt++) {
+    const left = units.filter((unit) => !found.has(`${unit}.scope`));
+    if (left.length === 0) break;
+    if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, JOURNAL_RETRY_MS));
+    const args = ['UNIT_RESULT=timeout', ...left.map((unit) => `USER_UNIT=${unit}.scope`), `--since=@${since}`, '-o', 'cat', '--output-fields=USER_UNIT', '-q', '--no-pager'];
+    const { stdout } = await systemctl(command, args, QUERY_TIMEOUT_MS);
+    // `-o cat` with --output-fields prints each value alone; a `USER_UNIT=` prefix is dropped too, should one come.
+    for (const unit of stdout.split('\n')) if (unit.trim()) found.add(unit.trim().replace(/^USER_UNIT=/, ''));
+  }
+  return found;
 }
 
 /**
@@ -101,7 +170,7 @@ export async function scopeOomKilled(unit: string, options: { command?: string; 
   const attempts = options.attempts ?? 4;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const found = await new Promise<boolean>((resolve) =>
-      execFile(options.command ?? 'journalctl', args, { timeout: 2000 }, (error, stdout) => resolve(!error && String(stdout).trim() !== '')),
+      execFile(options.command ?? 'journalctl', args, { timeout: QUERY_TIMEOUT_MS }, (error, stdout) => resolve(!error && String(stdout).trim() !== '')),
     );
     if (found) return true;
     if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, options.delayMs ?? 500));

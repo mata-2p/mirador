@@ -524,9 +524,9 @@ export class TerminalRegistry {
    * scope stopped, running or exited: an agent that ignored the request or a child it left behind would
    * otherwise keep running, untracked. With nothing to ask (shell and git terminals, an agent that
    * ended), the hangup and the start of the scope stop happen before close() returns.
-   * `reason` is told to options.onClose (none: 'api'); 'sleep' (idle sleep) also goes with the 'closed' event.
+   * `reason` is told to options.onClose; 'sleep' (idle sleep) also goes with the 'closed' event.
    */
-  close(id: string, reason: Exclude<CloseReason, 'shutdown'> = 'api'): void {
+  close(id: string, reason: Exclude<CloseReason, 'shutdown'>): void {
     const terminal = this.forget(id, reason);
     const asked = this.askToExit(terminal);
     // A failed request still ends in the hangup and the scope stop.

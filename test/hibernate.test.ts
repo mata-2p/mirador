@@ -376,7 +376,7 @@ test('PRESERVE: × still closes an agent for good, also while it saves, and Olvi
   working(m, slept.id);
   finished(m, slept.id, 't-2');
   working(m, saving.id);
-  m.registry.close(saving.id);
+  m.registry.close(saving.id, 'api');
   assert.deepEqual(m.openAgents.sleeping().map((s) => s.rel), ['slept'], 'the agent closed with × does not sleep');
   assert.equal(m.timers.armed(SAVE_MS), 0);
   assert.equal(m.openAgents.forgetSleeping(slept.id), true);

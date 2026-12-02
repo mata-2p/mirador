@@ -107,7 +107,7 @@ test('an agent closed by the user leaves the records at once', async () => {
   store.track(registry);
   const closed = registry.create(agent('a'));
   const kept = registry.create(agent('b'));
-  registry.close(closed.id);
+  registry.close(closed.id, 'api');
   await store.flush();
   assert.deepEqual(await ids(file), [kept.id]);
   timers.fire();
@@ -149,7 +149,7 @@ test('an agent killed by a signal, or exiting with code 128 or more, keeps its r
   await store.flush();
   assert.deepEqual(timers.timers, [], 'no removal is scheduled');
   assert.deepEqual(await ids(file), [killed.id, oom.id]);
-  registry.close(killed.id);
+  registry.close(killed.id, 'api');
   await store.flush();
   assert.deepEqual(await ids(file), [oom.id], 'closing the exited terminal removes its record at once');
 });
@@ -164,7 +164,7 @@ test('the user closing an agent during its grace delay removes it at once; the s
   const exiting = registry.create(agent('b'));
   const running = registry.create(agent('c'));
   spawned[0].emitExit(0);
-  registry.close(closing.id);
+  registry.close(closing.id, 'api');
   await store.flush();
   assert.deepEqual(await ids(file), [exiting.id, running.id]);
   assert.equal(timers.timers[0].cancelled, true, 'its grace removal is cancelled');
