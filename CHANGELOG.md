@@ -5,6 +5,14 @@ All notable changes to Mirador, written for the people who run it. The format fo
 
 ## [Unreleased]
 
+## [0.3.0-rc.1] - 2026-12-02
+
+First release candidate for 0.3.0, published as a pre-release. 0.3.0 is about memory on a machine that runs
+many agents: idle sleep now covers Claude Code, opencode and Antigravity as well as Pi, and keeps an agent awake
+while it left work running. `scripts/bootstrap.sh` does not pin it. Before the final 0.3.0: agents are asked to
+exit cleanly before their scope is stopped (#133), and every terminal close and scope stop is logged with its
+reason (#129).
+
 ### Added
 
 - Idle sleep now covers every agent that can resume its session: Pi, Claude Code, opencode and Antigravity (#115).
@@ -28,6 +36,8 @@ All notable changes to Mirador, written for the people who run it. The format fo
 
 ### Changed
 
+- The bundled `ws` is now 8.23.0. It ends a WebSocket connection whose peer keeps sending pings while it stops
+  reading, instead of buffering the replies until memory runs out (an upstream fix for a memory-exhaustion attack).
 - The notes of a published release no longer open with the instruction written for the maintainer reviewing the
   draft ("Review it before publishing it"): they start with the tag and commit that built the archives, like the
   rest of the notes, which are what the people downloading a release read.
@@ -312,7 +322,8 @@ Linux is supported, macOS is experimental, and Windows works through WSL2. Mirad
 - CI scans the git history for secrets with gitleaks.
 - No telemetry and no accounts.
 
-[Unreleased]: https://github.com/mata-2p/mirador/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/mata-2p/mirador/compare/v0.3.0-rc.1...HEAD
+[0.3.0-rc.1]: https://github.com/mata-2p/mirador/releases/tag/v0.3.0-rc.1
 [0.2.0]: https://github.com/mata-2p/mirador/releases/tag/v0.2.0
 [0.2.0-rc.2]: https://github.com/mata-2p/mirador/releases/tag/v0.2.0-rc.2
 [0.2.0-rc.1]: https://github.com/mata-2p/mirador/releases/tag/v0.2.0-rc.1
