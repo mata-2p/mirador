@@ -134,6 +134,10 @@ const alive = (pid: number) => {
   }
 };
 
+test('#133: a closing agent gets 10 s to exit: Claude Code took 4.5 s in a live check, too near a 5 s bound', () => {
+  assert.equal(CLEAN_EXIT_WAIT_MS, 10_000);
+});
+
 test('#133: an agent that exits on the request is gone before its pty is hung up and its scope stopped, without waiting the bound; close() returns and "closed" is told at once', linuxOnly, async () => {
   const s = await setup(POLITE, { scopes: true, exitWaitMs: 4000 });
   const { id, pid } = await s.open(0);

@@ -12,8 +12,11 @@ import { readFileSync } from 'node:fs';
  * terminal closes as before.
  */
 
-/** How long a close waits for the agent to exit after the request, before the hangup and the scope stop. */
-export const CLEAN_EXIT_WAIT_MS = 5000;
+/**
+ * How long a close waits for the agent to exit after the request, before the hangup and the scope stop.
+ * 10 s: in a live check Claude Code took 4.5 s to exit, too near a 5 s bound.
+ */
+export const CLEAN_EXIT_WAIT_MS = 10_000;
 /** How often the wait looks at whether the agent exited. */
 const POLL_MS = 50;
 
