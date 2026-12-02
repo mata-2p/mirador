@@ -95,6 +95,12 @@ export interface RegistryOptions {
   stopScopes?: (units: string[]) => Promise<unknown>;
   /** With scopes: whether a scope unit was stopped for lack of memory (scopeOomKilled in src/terminals/scopes.ts). */
   oomKilled?: (unit: string) => Promise<boolean>;
+  /**
+   * Asks what a running agent terminal's bash (`pid`) runs to exit, and resolves once it did or a bound
+   * passed; undefined when nothing was asked (askToExit in src/terminals/clean-exit.ts). Without it, or
+   * when it asks nothing, a close hangs up at once, as for shell and git terminals.
+   */
+  askToExit?: (pid: number) => Promise<unknown> | undefined;
 }
 
 interface Terminal {
@@ -111,6 +117,8 @@ interface Terminal {
   listeners: Set<TerminalListener>;
   /** Takes OSC 7501 out of the output before the scrollback and the listeners see it. */
   status: Osc7501Parser;
+  /** True once the pty child exited, even after the terminal was closed: no hangup is sent then. */
+  ptyExited: boolean;
 }
 
 // Just enough of the VT500 parser to know where escape sequences end.
@@ -252,7 +260,7 @@ export class TerminalRegistry {
   private readonly subscribers = new Set<(event: TerminalEvent) => void>();
   private readonly inputListeners = new Set<(id: string, data: string) => void>();
   private readonly statusListeners = new Set<(id: string, event: ProgramStatusEvent) => void>();
-  /** Scope stops started by close() and not finished yet; closeAll() waits for them too. */
+  /** Closes still under way (exit request, hangup, scope stop) started by close(); closeAll() waits for them too. */
   private readonly stopping = new Set<Promise<unknown>>();
   /** True once closeAll() began: the server is shutting down and nothing new starts. */
   private closing = false;
@@ -354,6 +362,7 @@ export class TerminalRegistry {
       scrollbackModes: new ModeTracker(),
       listeners: new Set(),
       status: new Osc7501Parser(),
+      ptyExited: false,
     };
     this.terminals.set(info.id, terminal);
 
@@ -363,6 +372,8 @@ export class TerminalRegistry {
       terminal.listeners.forEach((l) => l.onData(data));
     };
     pty.onData((chunk) => {
+      // A closed agent can still print while it exits (its goodbye, bash's prompt): nobody hears it.
+      if (this.terminals.get(info.id) !== terminal) return;
       const { output, events } = terminal.status.feed(chunk);
       deliver(output);
       for (const event of events) {
@@ -381,6 +392,7 @@ export class TerminalRegistry {
       }
     });
     pty.onExit(({ exitCode, signal }) => {
+      terminal.ptyExited = true;
       if (this.terminals.get(info.id) !== terminal) return; // closed already: its subscribers heard 'closed'
       deliver(terminal.status.flush()); // the start of a sequence that never ended, unchanged
       info.status = 'exited';
@@ -495,39 +507,66 @@ export class TerminalRegistry {
   }
 
   /**
-   * Closes terminal `id` (× in a tab): hangs up its process and forgets it. With scopes, also
-   * stops its scope, running or exited, without waiting for the stop: a hung-up agent that
-   * outlives the hangup (pi shuts down gracefully on SIGHUP) or a child it left behind would
-   * otherwise keep running, untracked. `reason` ('sleep': idle sleep) goes with the 'closed' event.
+   * Closes terminal `id` (× in a tab): forgets it and tells 'closed' at once, then ends it in the
+   * background. A running agent is first asked to exit (options.askToExit: SIGTERM, up to a bound),
+   * so it shuts down with its terminal still there; then its process is hung up and, with scopes, its
+   * scope stopped, running or exited: an agent that ignored the request or a child it left behind would
+   * otherwise keep running, untracked. With nothing to ask (shell and git terminals, an agent that
+   * ended), the hangup and the start of the scope stop happen before close() returns.
+   * `reason` ('sleep': idle sleep) goes with the 'closed' event.
    */
   close(id: string, reason?: 'sleep'): void {
     const terminal = this.forget(id, reason);
-    const { stopScopes } = this.options;
-    if (!this.options.scopes || !stopScopes) return;
-    const stop = stopScopes([scopeUnit(terminal.info.kind, terminal.info.id)]).catch(() => undefined);
-    this.stopping.add(stop);
-    void stop.finally(() => this.stopping.delete(stop));
+    const asked = this.askToExit(terminal);
+    // A failed request still ends in the hangup and the scope stop.
+    const hangUp = () => this.hangUp([terminal]);
+    const end = asked ? asked.then(hangUp, hangUp) : hangUp();
+    if (!end) return;
+    const tracked = end.catch(() => undefined);
+    this.stopping.add(tracked);
+    void tracked.finally(() => this.stopping.delete(tracked));
   }
 
   /**
-   * Closes every terminal; from now on create() refuses. With scopes, also stops the scope of
-   * each one, running or exited, and resolves once they and the stops close() started are done.
+   * Closes every terminal; from now on create() refuses. Every running agent is asked to exit at once
+   * and the wait is one bound in all, not one per agent; then each terminal is hung up and, with scopes,
+   * the scope of each one, running or exited, stopped. Resolves once that and the closes close() started
+   * are done.
    */
   async closeAll(): Promise<void> {
     this.closing = true;
-    const units = [...this.terminals.values()].map(({ info }) => scopeUnit(info.kind, info.id));
-    for (const id of [...this.terminals.keys()]) this.forget(id);
+    const terminals = [...this.terminals.keys()].map((id) => this.forget(id));
+    const asked = terminals.map((terminal) => this.askToExit(terminal)).filter((wait) => wait !== undefined);
+    if (asked.length > 0) await Promise.all(asked.map((wait) => wait.catch(() => undefined)));
     const pending = [...this.stopping];
-    if (this.options.scopes && this.options.stopScopes && units.length > 0) pending.push(this.options.stopScopes(units));
+    const stop = this.hangUp(terminals);
+    if (stop) pending.push(stop);
     await Promise.all(pending);
   }
 
+  /** Forgets terminal `id` and tells 'closed'; its process is left to askToExit and hangUp. */
   private forget(id: string, reason?: 'sleep'): Terminal {
     const terminal = this.require(id);
     this.terminals.delete(id);
-    if (terminal.info.status === 'running') terminal.pty.kill();
     this.notify('closed', terminal.info, reason);
     return terminal;
+  }
+
+  /** The exit request for a running agent terminal, or undefined when there is nothing to ask. */
+  private askToExit(terminal: Terminal): Promise<unknown> | undefined {
+    const pid = terminal.pty.pid;
+    const { askToExit } = this.options;
+    if (!askToExit || terminal.info.kind !== 'agent' || terminal.info.status !== 'running' || terminal.ptyExited) return undefined;
+    if (typeof pid !== 'number' || !(pid > 0)) return undefined;
+    return askToExit(pid);
+  }
+
+  /** Hangs up the ptys still running and, with scopes, stops their scopes (one call); the stop, if any. */
+  private hangUp(terminals: Terminal[]): Promise<unknown> | undefined {
+    for (const terminal of terminals) if (terminal.info.status === 'running' && !terminal.ptyExited) terminal.pty.kill();
+    const { stopScopes } = this.options;
+    if (!this.options.scopes || !stopScopes || terminals.length === 0) return undefined;
+    return stopScopes(terminals.map(({ info }) => scopeUnit(info.kind, info.id)));
   }
 
   private notify(type: TerminalEvent['type'], info: TerminalInfo, reason?: 'sleep'): void {
