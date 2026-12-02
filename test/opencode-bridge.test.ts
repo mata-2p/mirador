@@ -13,6 +13,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchBase } from './helpers/scratch.ts';
+import { unstamped } from './helpers/server-log.ts';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const S1 = 'ses_7f3e2d1c0b9aXyZwVuTsRqPoNm';
@@ -53,7 +54,7 @@ const inbox = async () => ((await (await api('GET', '/api/inbox')).json()) as { 
  */
 const restoreDone = () =>
   waitFor(async () => {
-    const done = /^mirador: reopened (\d+) agent\(s\), dropped (\d+)$/m.exec(output);
+    const done = /^mirador: reopened (\d+) agent\(s\), dropped (\d+)$/m.exec(unstamped(output));
     return done ? [Number(done[1]), Number(done[2])] : undefined;
   }, 15_000);
 

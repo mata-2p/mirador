@@ -101,7 +101,18 @@ export interface RegistryOptions {
    * when it asks nothing, a close hangs up at once, as for shell and git terminals.
    */
   askToExit?: (pid: number) => Promise<unknown> | undefined;
+  /**
+   * Told of every terminal close (and so of its scope stop) as it starts, with why: the server logs one line
+   * for each (#129, closeLine in src/log.ts).
+   */
+  onClose?: (info: TerminalInfo, reason: CloseReason) => void;
 }
+
+/**
+ * Why a terminal closes: 'window' (× in a window), 'api' (any other DELETE /api/terminals/:id), 'sleep' (idle
+ * sleep, src/terminals/hibernate.ts) or 'shutdown' (closeAll).
+ */
+export type CloseReason = 'window' | 'api' | 'sleep' | 'shutdown';
 
 interface Terminal {
   info: TerminalInfo;
@@ -513,9 +524,9 @@ export class TerminalRegistry {
    * scope stopped, running or exited: an agent that ignored the request or a child it left behind would
    * otherwise keep running, untracked. With nothing to ask (shell and git terminals, an agent that
    * ended), the hangup and the start of the scope stop happen before close() returns.
-   * `reason` ('sleep': idle sleep) goes with the 'closed' event.
+   * `reason` is told to options.onClose; 'sleep' (idle sleep) also goes with the 'closed' event.
    */
-  close(id: string, reason?: 'sleep'): void {
+  close(id: string, reason: Exclude<CloseReason, 'shutdown'>): void {
     const terminal = this.forget(id, reason);
     const asked = this.askToExit(terminal);
     // A failed request still ends in the hangup and the scope stop.
@@ -535,7 +546,7 @@ export class TerminalRegistry {
    */
   async closeAll(): Promise<void> {
     this.closing = true;
-    const terminals = [...this.terminals.keys()].map((id) => this.forget(id));
+    const terminals = [...this.terminals.keys()].map((id) => this.forget(id, 'shutdown'));
     const asked = terminals.map((terminal) => this.askToExit(terminal)).filter((wait) => wait !== undefined);
     if (asked.length > 0) await Promise.all(asked.map((wait) => wait.catch(() => undefined)));
     const pending = [...this.stopping];
@@ -544,11 +555,16 @@ export class TerminalRegistry {
     await Promise.all(pending);
   }
 
-  /** Forgets terminal `id` and tells 'closed'; its process is left to askToExit and hangUp. */
-  private forget(id: string, reason?: 'sleep'): Terminal {
+  /** Forgets terminal `id`, tells options.onClose why and tells 'closed'; its process is left to askToExit and hangUp. */
+  private forget(id: string, reason: CloseReason): Terminal {
     const terminal = this.require(id);
     this.terminals.delete(id);
-    this.notify('closed', terminal.info, reason);
+    try {
+      this.options.onClose?.({ ...terminal.info }, reason);
+    } catch (error) {
+      console.error('terminal close listener failed:', error);
+    }
+    this.notify('closed', terminal.info, reason === 'sleep' ? reason : undefined);
     return terminal;
   }
 

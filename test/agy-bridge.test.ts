@@ -13,6 +13,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchBase } from './helpers/scratch.ts';
+import { unstamped } from './helpers/server-log.ts';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const S1 = 'ec33ebf9-0cba-4100-8142-c61503f6c587';
@@ -58,7 +59,7 @@ const inbox = async () => ((await (await api('GET', '/api/inbox')).json()) as { 
  */
 const restoreDone = () =>
   waitFor(async () => {
-    const done = /^mirador: reopened (\d+) agent\(s\), dropped (\d+)$/m.exec(output);
+    const done = /^mirador: reopened (\d+) agent\(s\), dropped (\d+)$/m.exec(unstamped(output));
     return done ? [Number(done[1]), Number(done[2])] : undefined;
   }, 30_000);
 /** What must never appear: the user's Antigravity config, or customizations in the project folders. */

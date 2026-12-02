@@ -344,9 +344,10 @@ export const terminalRoutes: RouteModule = (ctx) => {
     {
       method: 'DELETE',
       path: '/api/terminals/:id',
-      handler: ({ res, params }) => {
+      // `?from=window`: a window's × (public/terminals.js, public/git-panel.js); the log names any other request 'api' (#129).
+      handler: ({ res, url, params }) => {
         if (!ctx.terminals.get(params.id)) throw new HttpError(404, 'unknown terminal');
-        ctx.terminals.close(params.id);
+        ctx.terminals.close(params.id, url.searchParams.get('from') === 'window' ? 'window' : 'api');
         sendNoContent(res);
       },
     },

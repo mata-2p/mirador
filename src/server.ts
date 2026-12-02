@@ -77,8 +77,9 @@ import {
 } from './http/security.ts';
 import { AGENT_RC } from './terminals/agent-rc.ts';
 import { TerminalRegistry, type SpawnFn } from './terminals/registry.ts';
-import { decideScopes, probeScopes, scopeOomKilled, stopScopes } from './terminals/scopes.ts';
+import { decideScopes, probeScopes, scopeOomKilled, scopeUnit, stopScopes } from './terminals/scopes.ts';
 import { askToExit, CLEAN_EXIT_WAIT_MS } from './terminals/clean-exit.ts';
+import { closeLine, LOG_REASON, scopeStopLine, stampLines } from './log.ts';
 import { ensureSpawnHelper } from './system/pty-helper.ts';
 import { LaunchGate, limitsFromConfig, provideLaunchGate } from './system/memory-gate.ts';
 import { runShutdownHooks, type ShutdownHook } from './system/shutdown-hooks.ts';
@@ -180,6 +181,9 @@ const MIME: Record<string, string> = {
 };
 
 async function main(): Promise<void> {
+  // server.log is this process's stdout and stderr: every line starts with the local date and time (#129).
+  stampLines(process.stdout);
+  stampLines(process.stderr);
   // `/` and /bundle/* come from memory (src/http/bundle.ts); the first build starts now, beside the boot.
   const bundle = createWebBundle({ publicDir: PUBLIC_DIR, appDir: APP_DIR, vendor: VENDOR, log: (message) => console.error(message) });
   void bundle.refresh();
@@ -236,6 +240,9 @@ async function main(): Promise<void> {
   console.error(scopes.message);
   // node-pty 1.1.0 ships its macOS spawn-helper without the execute bit: no terminal would start (src/system/pty-helper.ts).
   for (const line of await ensureSpawnHelper()) console.error(line);
+  // Every scope stop logs one line when it does not finish: systemctl failed, the unit still runs, or systemd's
+  // stop timed out and it sent SIGKILL (#129).
+  const stopLogged = (units: string[]) => stopScopes(units, { log: (line) => console.log(line) });
   const terminals = new TerminalRegistry(pty.spawn, {
     shell: config.shell,
     agentCommand: config.agentCommand,
@@ -243,7 +250,7 @@ async function main(): Promise<void> {
     env: process.env,
     scrollbackLimit: 512 * 1024,
     scopes: scopes.enabled,
-    stopScopes: (units) => stopScopes(units),
+    stopScopes: stopLogged,
     oomKilled: (unit) => scopeOomKilled(unit),
     // #133: a closing agent gets SIGTERM and up to 5 s to exit before the hangup and the scope stop.
     // The log tells whether the agent exited or the bound ran out (pids only, never a command line).
@@ -255,6 +262,8 @@ async function main(): Promise<void> {
             : `mirador: agent ${pids.join(' ')} still running ${elapsedMs} ms after SIGTERM; hanging up and stopping its scope`,
         );
       }),
+    // One line per close, with the terminal and why: window (×), api, idle-sleep or shutdown (#129).
+    onClose: (info, reason) => console.log(closeLine(info, LOG_REASON[reason])),
   });
   // The agents open when Mirador last stopped or died, reopened once the server is up.
   // `agentCommand`: the agent a record without a catalog id runs, so idle sleep knows how it resumes.
@@ -606,7 +615,17 @@ async function main(): Promise<void> {
         gate: launches,
         ready: opencodeReady,
         // After a crash the previous agents may still run in their scopes: end them before reopening their sessions.
-        endPrevious: scopes.enabled ? stopPreviousScopes() : undefined,
+        // No terminal there: each scope's line names its unit, with the record's workspace and folder (#129).
+        endPrevious: scopes.enabled
+          ? (records) =>
+              stopPreviousScopes((units) => {
+                for (const record of records) {
+                  const unit = scopeUnit('agent', record.id);
+                  if (units.includes(unit)) console.log(scopeStopLine(unit, record, 'restore'));
+                }
+                return stopLogged(units);
+              })(records)
+          : undefined,
       })
       .then(({ restored, dropped }) => {
         if (restored || dropped) console.log(`mirador: reopened ${restored} agent(s), dropped ${dropped}`);

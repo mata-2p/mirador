@@ -116,6 +116,6 @@ test('P9 typing in a terminal with no auto state and in a closed terminal does n
   const s = setup(); const a = s.agent('alpha'); s.service.setActive(true);
   s.type(a); assert.deepEqual(s.pending(), []);
   s.finish(a, '1-1'); await until(() => s.records.length === 1);
-  s.terminals.close(a);
+  s.terminals.close(a, 'api');
   assert.equal(s.pending().length, 1, 'a closed terminal keeps its card (pre-existing: "closed" copy in the UI)');
 });

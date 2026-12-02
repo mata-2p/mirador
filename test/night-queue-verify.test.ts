@@ -126,7 +126,7 @@ test('P5 closed while queued; N raised while full starts the waiting ones; N low
     for (const id of [b, c, d]) await s.note(id, `For ${id}.`);
     s.service.setActive(true);
     await until(() => s.queue()?.queued === 3);
-    s.terminals.close(b);
+    s.terminals.close(b, 'api');
     s.service.disconnected(b);
     assert.deepEqual(s.items(), [[c, 'note'], [d, 'note']]);
     await until(async () => (await s.store.pending()).find((n: any) => n.terminalId === b)?.pendingReason === 'the terminal is closed');

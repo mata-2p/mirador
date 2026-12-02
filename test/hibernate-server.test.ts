@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchBase } from './helpers/scratch.ts';
+import { STAMP } from './helpers/server-log.ts';
 
 const WebSocket = createRequire(import.meta.url)('ws');
 
@@ -184,6 +185,8 @@ test('an idle agent gets the save note, and once that turn ends it sleeps, stays
   const asleep = (await api('GET', '/api/terminals/sleeping')).body.agents as Array<{ id: string; rel: string; resumable: boolean }>;
   assert.deepEqual(asleep.map((a) => [a.id, a.rel, a.resumable]), [[id, 'idle', true]]);
   assert.match(output, /mirador: the open agent of workspace "dev" folder "idle" sleeps/);
+  // #129: the close is logged with its reason, on a line stamped with the local time (ISO 8601 with its offset).
+  assert.match(output, new RegExp(`^${STAMP} mirador: close agent ${id} of workspace "dev" folder "idle", reason: idle-sleep$`, 'm'));
   assert.equal(await ended, 1000, 'the server closed the window\'s socket');
   assert.deepEqual(closes, [{ t: 'c', reason: 'sleep' }], 'the window heard that it went to sleep, and no exit');
   socket.destroy();

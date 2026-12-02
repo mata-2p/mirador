@@ -17,6 +17,23 @@ mirador link | status | stop | logs
 
 If the server cannot start, `mirador` stops waiting as soon as it exits, prints the end of its log and opens no window. A taken port reads `mirador: port 4545 on 127.0.0.1 is already in use (is Mirador already running? see bin/mirador status)`.
 
+### The server log
+
+`mirador logs` follows `~/.local/state/mirador/server.log` (`$XDG_STATE_HOME/mirador/server.log`): the server's stdout and stderr. Every line starts with the local date and time, ISO 8601 with milliseconds and the offset, and a space; the text after it is the same as before, so a line quoted in these docs matches what follows the time:
+
+```text
+2026-12-02T15:04:05.123-03:00 Mirador listening on http://127.0.0.1:4545 (2 workspaces); open it with bin/mirador
+```
+
+Every terminal Mirador closes writes one line with its kind, id, workspace, folder and the reason, and every scope it stops at startup one line with the unit instead of the id:
+
+```text
+mirador: close agent <id> of workspace "<ws>" folder "<rel>", reason: window
+mirador: stop scope mirador-agent-<id>.scope of workspace "<ws>" folder "<rel>", reason: restore
+```
+
+The reasons: `window` (× in a window, or closing the git panel), `api` (any other `DELETE /api/terminals/:id`), `idle-sleep`, `shutdown` (Mirador's own stop: `mirador stop`, SIGINT or SIGTERM) and `restore` (the scopes a previous server left behind, stopped before its agents reopen). The folder is relative to the workspace root (`""` is the root). When a scope stop does not finish, one more line says why: `mirador: scope <unit>.scope did not stop cleanly: <why>`, where `<why>` is `systemd's stop timed out, so it killed what was left (result timeout)` (the user journal has the unit's result `timeout`: systemd sent SIGKILL after its stop timeout), `systemctl stop gave no answer within 20000 ms`, `systemctl stop failed: <its error>`, `still <state> after systemctl stop`, or `the stop took <n> ms, at systemd's stop timeout, so it likely killed what was left` (the stop took the user manager's stop timeout, `systemctl --user show -p DefaultTimeoutStopUSec`, read once; 90 s when it does not say, but the journal has no result for it yet). Mirador times each stop and asks the user journal only about a stop that took that timeout (less 1 s), up to 3 times 300 ms apart; when every stop was quick, it runs no `journalctl`. A unit already gone is no failure.
+
 Requirements: Linux, macOS (experimental) or WSL2, git, Node 24+ (runs the TypeScript sources directly), pnpm 12, bash, a Chromium-family browser (Chromium, Chrome, Brave, Edge or Vivaldi) for the app window (any other browser opens Mirador as a tab), and `engram serve` on `127.0.0.1:7437` for summaries. If Node changes major version, run `pnpm rebuild node-pty`.
 
 ## Configuration

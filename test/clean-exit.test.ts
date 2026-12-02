@@ -140,7 +140,7 @@ test('#133: an agent that exits on the request is gone before its pty is hung up
   const status: string[] = [];
   s.registry.onStatus((terminal) => void status.push(terminal));
 
-  s.registry.close(id);
+  s.registry.close(id, 'api');
   const returnedAt = s.t0();
 
   assert.ok(returnedAt < 100, `close() took ${returnedAt} ms`);
@@ -160,7 +160,7 @@ test('#133: an agent that ignores the request is still hung up and its scope sto
   const s = await setup(STUBBORN, { scopes: true, exitWaitMs: 500 });
   const { id } = await s.open(0);
 
-  s.registry.close(id);
+  s.registry.close(id, 'api');
 
   const stop = await waitFor(() => s.stops[0], 'the scope stop', 5000);
   assert.ok(existsSync(join(s.dir, 'term-0')), 'the agent got SIGTERM');
@@ -173,7 +173,7 @@ test('#133: without scopes, an agent that exits on the request is gone before it
   const s = await setup(POLITE, { scopes: false, exitWaitMs: 4000 });
   const { id } = await s.open(0);
 
-  s.registry.close(id);
+  s.registry.close(id, 'api');
 
   await waitFor(() => s.hangups[0], 'the hangup', 6000);
   assert.equal(s.hangups[0]!.gone, true);
@@ -203,7 +203,7 @@ test('#133: an agent terminal whose agent already ended (bash at its prompt) is 
   const info = s.registry.create({ cwd: s.dir, kind: 'agent', cols: 80, rows: 24, workspaceId: 'dev', rel: '', agentCommand: 'true' });
   await waitFor(() => (prompts.includes(info.id) ? true : undefined), 'bash to draw its prompt');
 
-  s.registry.close(info.id);
+  s.registry.close(info.id, 'api');
 
   assert.ok(s.hangups[0], 'hung up before close() returned');
   assert.deepEqual(s.stops.map((stop) => stop.units), [[`mirador-agent-${info.id}`]]);
@@ -216,7 +216,7 @@ test('#133: a shell terminal is hung up at once, with no request', linuxOnly, as
   const pid = await waitFor(() => Number(readFileSync(join(s.dir, 'pid-0'), 'utf8')) || undefined, 'the shell job to start');
   track(pid);
 
-  s.registry.close(info.id);
+  s.registry.close(info.id, 'api');
 
   assert.ok(s.hangups[0], 'hung up before close() returned');
   assert.deepEqual(s.stops.map((stop) => stop.units), [[`mirador-shell-${info.id}`]]);

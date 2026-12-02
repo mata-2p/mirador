@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import pty from 'node-pty';
 import { ensureSpawnHelper } from '../src/system/pty-helper.ts';
 import { decideScopes, probeScopes, scopeCommand } from '../src/terminals/scopes.ts';
+import { unstamped } from './helpers/server-log.ts';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const PROBE_ARGS = '--user --scope --collect --quiet --expand-environment=no -- true';
@@ -139,14 +140,14 @@ async function startServer(name: string, fakeDir: string, extraEnv: Record<strin
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  const port = Number(LISTENING.exec(output)?.[1]);
+  const port = Number(LISTENING.exec(unstamped(output))?.[1]);
   assert.ok(port > 0, `the listening line names the port the server bound, not 0: ${JSON.stringify(output)}`);
   await accepts(port);
   child.kill('SIGTERM');
   // Gone before the next start: no server outlives its test.
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([exited, new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`the server did not exit 8 s after SIGTERM: ${output}`)), 8000)))]).finally(() => clearTimeout(timer));
-  return output;
+  return unstamped(output);
 }
 
 const scopeLines = (output: string) => output.split('\n').filter((line) => line.includes('terminal scopes'));

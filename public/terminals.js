@@ -994,7 +994,8 @@ export async function closeTerminal(id) {
     }))
   ) return;
   try {
-    await api('DELETE', `/api/terminals/${id}`);
+    // from=window: the server log tells the × apart from other requests (#129).
+    await api('DELETE', `/api/terminals/${id}?from=window`);
   } catch (error) {
     if (error.status !== 404) return showAlert(errorText(error));
   }

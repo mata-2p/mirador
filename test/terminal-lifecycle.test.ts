@@ -171,10 +171,10 @@ test('R1b: with scopes on, closing one terminal also stops its scope, one unit, 
   const other = registry.create(agent('c'));
   spawned[1].emitExit(0);
 
-  registry.close(running.id);
+  registry.close(running.id, 'api');
   assert.equal(spawned[0].killed, true, 'the bash still gets its hangup first');
   assert.deepEqual(stops, [[`mirador-agent-${running.id}`]], 'stopped right away; close() returned before the stop finished');
-  registry.close(exited.id);
+  registry.close(exited.id, 'api');
   assert.deepEqual(stops[1], [`mirador-shell-${exited.id}`], 'an exited terminal\'s scope may still hold what it left behind');
   assert.deepEqual(registry.list().map((t) => t.id), [other.id]);
 
@@ -195,7 +195,7 @@ test('R1b: with scopes off, closing a terminal only hangs it up, as before', () 
   const stops: string[][] = [];
   const { registry, spawned } = registryWith({ scopes: false, stopScopes: async (units) => (stops.push(units), []) });
   const info = registry.create(agent('a'));
-  registry.close(info.id);
+  registry.close(info.id, 'api');
   assert.equal(spawned[0].killed, true);
   assert.deepEqual(stops, []);
   assert.deepEqual(registry.list(), []);
@@ -325,7 +325,8 @@ test('the server\'s shutdown stops its terminals\' scopes, and the next start re
       return /reopened 1 agent/.test(output) ? list : undefined;
     });
     assert.deepEqual(reopened.map((t) => t.rel), ['beta'], 'alpha is not opened a second time next to its old agent');
-    const atStart = (await systemctl.calls()).slice(atShutdown.length);
+    // A new server reads systemd's stop timeout once (`show`), alongside its first stops.
+    const atStart = (await systemctl.calls()).slice(atShutdown.length).filter((c) => !c.startsWith('--user show '));
     assert.deepEqual(atStart.slice(0, 2).sort(), [`--user stop -- mirador-agent-${alpha}.scope`, `--user stop -- mirador-agent-${beta}.scope`].sort());
     assert.equal(atStart[2], `--user is-active -- mirador-agent-${alpha}.scope mirador-agent-${beta}.scope`);
     assert.match(output, /folder "alpha" .*still running.*not reopened/);

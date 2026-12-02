@@ -384,7 +384,8 @@ test('closed with this window\'s own ×: the close message arriving before or af
   page.socket('t-a').receive({ t: 'c' });
   page.answer();
   await closing;
-  assert.deepEqual(page.calls, ['DELETE /api/terminals/t-a']);
+  // from=window: the server log tells the × apart from other requests (#129).
+  assert.deepEqual(page.calls, ['DELETE /api/terminals/t-a?from=window']);
   assert.equal(page.nodes('t-a'), 0);
   assert.deepEqual(page.lists, [['t-b', 't-c']], 'dropped once');
   assert.equal(page.activated.length, 1, 'the next one activated once');
