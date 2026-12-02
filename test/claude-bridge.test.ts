@@ -13,6 +13,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchBase } from './helpers/scratch.ts';
+import { unstamped } from './helpers/server-log.ts';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const S1 = '0f8e2a4c-1b7d-4e5f-9a6b-3c2d1e0f9a8b';
@@ -62,7 +63,7 @@ const exists = (path: string) => access(path).then(() => true, () => false);
  */
 const restoreDone = () =>
   waitFor(async () => {
-    const done = /^mirador: reopened (\d+) agent\(s\), dropped (\d+)$/m.exec(output);
+    const done = /^mirador: reopened (\d+) agent\(s\), dropped (\d+)$/m.exec(unstamped(output));
     return done ? [Number(done[1]), Number(done[2])] : undefined;
   }, 15_000);
 

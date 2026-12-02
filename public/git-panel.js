@@ -65,6 +65,6 @@ export function closeGitPanel() {
     node.inert = false;
     delete node.dataset.gitInert;
   }
-  api('DELETE', `/api/terminals/${panel.info.id}`).catch(() => {});
+  api('DELETE', `/api/terminals/${panel.info.id}?from=window`).catch(() => {});
   if (panel.opener?.isConnected) panel.opener.focus();
 }

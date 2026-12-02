@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { unstamped } from './helpers/server-log.ts';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -41,7 +42,7 @@ async function startServer(chosen: number, inherited: NodeJS.ProcessEnv): Promis
   child.stdout?.on('data', (d) => (output += d));
   child.stderr?.on('data', (d) => (output += d));
   const deadline = Date.now() + 8000;
-  while (!LISTENING.test(output)) {
+  while (!LISTENING.test(unstamped(output))) {
     if (child.exitCode !== null || child.signalCode !== null) {
       await closed;
       throw new Error(`server exited: ${output}`);
@@ -52,7 +53,7 @@ async function startServer(chosen: number, inherited: NodeJS.ProcessEnv): Promis
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  assert.equal(Number(LISTENING.exec(output)?.[1]), chosen, `the listening line names the configured port: ${JSON.stringify(output)}`);
+  assert.equal(Number(LISTENING.exec(unstamped(output))?.[1]), chosen, `the listening line names the configured port: ${JSON.stringify(output)}`);
   return child;
 }
 

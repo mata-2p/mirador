@@ -17,6 +17,7 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchBase } from './helpers/scratch.ts';
+import { unstamped } from './helpers/server-log.ts';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const S1 = 'ses_7f3e2d1c0b9aXyZwVuTsRqPoNm';
@@ -131,7 +132,7 @@ async function start(scratch: string): Promise<Mirador> {
     fetch(`${base}${path}`, { method, headers: { origin: base, authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return {
     scratch,
-    output: () => output,
+    output: () => unstamped(output),
     api,
     stop: async () => {
       if (server.exitCode !== null || server.signalCode !== null) return;

@@ -5,6 +5,15 @@ All notable changes to Mirador, written for the people who run it. The format fo
 
 ## [Unreleased]
 
+### Added
+
+- Every `server.log` line starts with the local date and time, ISO 8601 with its offset
+  (`2026-12-02T15:04:05.123-03:00 `); the text after it is unchanged. Every terminal close and every scope stop
+  Mirador requests writes one line with the terminal (kind, id, workspace and folder) and the reason: `window`
+  (×), `api` (any other `DELETE /api/terminals/:id`), `idle-sleep`, `restore` or `shutdown`. A scope stop that does
+  not finish (systemd's stop timeout and SIGKILL, a unit still running, a failed `systemctl stop`) writes one
+  more line (#129). The format is in docs/configuration.md.
+
 ### Fixed
 
 - Closing an agent (×, idle sleep or Mirador's own stop) now asks it to exit first: Mirador sends it SIGTERM and
