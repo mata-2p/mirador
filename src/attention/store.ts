@@ -204,6 +204,8 @@ interface OscRecord {
   msg: string | null;
   /** Store time this state began: a report repeating the record's state keeps it. */
   since: number;
+  /** A question opened at the prompt. Keep this flag through repeated done reports. */
+  idleQuestion: boolean;
   /** A done or error record the user already saw (dismiss): its card stays hidden. */
   seen: boolean;
 }
@@ -412,12 +414,19 @@ export class AttentionStore {
     if (!Object.hasOwn(OSC_RANK, report.state)) return false;
     const before = this.oscTop(pane);
     const previous = pane.osc.get(report.id);
-    const same = previous?.state === report.state;
+    // Pi reports done when a dialog closes, even when no turn ran. Restore idle
+    // in that case. A dismissed done would still outrank a later result from another id.
+    const atPrompt = previous?.state === 'idle' || (previous?.state === 'done' && previous.seen);
+    const idleQuestion = report.state === 'blocked' && report.kind === 'question' && (atPrompt || previous?.idleQuestion === true);
+    const answered = report.state === 'done' && previous?.idleQuestion === true;
+    const state = answered ? 'idle' : report.state;
+    const same = previous?.state === state;
     const record: OscRecord = {
-      state: report.state,
+      state,
       kind: report.state === 'blocked' && report.kind ? report.kind : null,
       msg: typeof report.msg === 'string' ? clean(report.msg) || null : null,
       since: same ? previous!.since : this.now(),
+      idleQuestion: idleQuestion || answered,
       seen: same ? previous!.seen : false,
     };
     pane.osc.delete(report.id);

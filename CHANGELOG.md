@@ -16,6 +16,8 @@ All notable changes to Mirador, written for the people who run it. The format fo
 
 ### Fixed
 
+- Answering a question at an idle prompt, such as Pi's background subagents dialog, no longer leaves a
+  **Finished** card in the inbox (#7).
 - Closing an agent (×, idle sleep or Mirador's own stop) now asks it to exit first: Mirador sends it SIGTERM and
   gives it up to 5 s, then hangs up its terminal and stops its scope. Before, the hangup and the scope stop came
   at once, and an agent still shutting down was SIGKILLed after systemd's 10 s stop timeout. At shutdown every

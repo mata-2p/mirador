@@ -95,6 +95,50 @@ test('done is a finished card until seen; idle is finished with no card; working
   assert.deepEqual(store.items(), []);
 });
 
+test('answering a question at the idle prompt leaves no finished card (#7)', () => {
+  const { store } = setup();
+  store.programStatus('t1', osc('idle'));
+  const question = osc('blocked', { kind: 'question', msg: 'Background subagents policy' });
+  store.programStatus('t1', question);
+  store.programStatus('t1', question);
+  assert.equal(store.agentState('t1'), 'waiting');
+  assert.deepEqual(store.items().map((i) => i.label), ['Background subagents policy']);
+  store.programStatus('t1', osc('done'));
+  store.programStatus('t1', osc('done'));
+  assert.equal(store.agentState('t1'), 'finished');
+  assert.deepEqual(store.items(), []);
+
+  store.programStatus('t1', osc('working'));
+  store.programStatus('t1', osc('done'));
+  assert.deepEqual(store.items().map((i) => i.kind), ['finished'], 'the next turn still gets a card');
+  store.dismiss('t1');
+  store.programStatus('t1', question);
+  store.programStatus('t1', osc('done'));
+  assert.deepEqual(store.items(), [], 'opening a dialog after dismissal does not bring the card back');
+});
+
+test('a question during a turn or followed by work still gets a finished card', () => {
+  for (const workFirst of [true, false]) {
+    const { store } = setup();
+    store.programStatus('t1', osc(workFirst ? 'working' : 'idle'));
+    store.programStatus('t1', osc('blocked', { kind: 'question' }));
+    if (!workFirst) store.programStatus('t1', osc('working'));
+    store.programStatus('t1', osc('done', { msg: 'Tests passed' }));
+    assert.deepEqual(store.items().map((i) => [i.kind, i.detail]), [['finished', 'Tests passed']]);
+  }
+});
+
+test('answering an idle question does not hide a later result from another id', () => {
+  const { store, advance } = setup();
+  store.programStatus('t1', osc('idle'));
+  store.programStatus('t1', osc('blocked', { kind: 'question' }));
+  store.programStatus('t1', osc('done'));
+  advance(1000);
+  store.programStatus('t1', osc('working', { id: 'build' }));
+  store.programStatus('t1', osc('done', { id: 'build', msg: 'Docs built' }));
+  assert.deepEqual(store.items().map((i) => [i.kind, i.detail]), [['finished', 'Docs built']]);
+});
+
 test('records are kept per id: a blocked child outranks an idle root; clear removes an id and what is beneath it', () => {
   const { store } = setup();
   store.programStatus('t1', osc('idle'));
